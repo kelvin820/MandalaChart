@@ -108,6 +108,7 @@ export function demoChart(): Chart {
     deadline: "一年內",
     currentState: "初學者，認識部分五十音",
     constraints: "每週先安排三次二十分鐘，月底再調整",
+    weeklyHours: 1,
     subGoals: titles.map((title, i) => ({
       title,
       description: descriptions[i],
@@ -124,6 +125,11 @@ export function demoChart(): Chart {
   actions.forEach((list, i) => {
     c.expansions[i] = list.map((title, j) => ({
       title,
+      // Five-minute slices of the shared 3×20-minute weekly budget; only the first two start now.
+      minutes: j === 7 ? 20 : 5,
+      frequency: j === 1 || j === 7 ? ("once" as const) : ("weekly" as const),
+      phase: j < 2 ? 1 : j < 5 ? 2 : 3,
+      startHere: j === 0,
       kind: j === 7 && i !== 5 && i !== 7 ? "capability" : "action",
       detail:
         j === 7 && i !== 5 && i !== 7

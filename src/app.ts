@@ -9,6 +9,9 @@ import {
   fullPillarOutput,
   planExpansions,
   clearBranch,
+  frequencies,
+  phaseOneLoad,
+  type Frequency,
   type Chart,
   type Context,
   type Operation,
@@ -45,7 +48,7 @@ let charts: Chart[] = [],
   pillarDetailOpen = false,
   ready = false,
   loadError = "",
-  draft = { goal: "", deadline: "", currentState: "", constraints: "" },
+  draft: Context & { goal: string } = { goal: "", deadline: "", currentState: "", constraints: "" },
   busy = false;
 let noticeTimer: number;
 type Allowance = { total: number; used: number; remaining: number };
@@ -290,13 +293,19 @@ async function showPurchase(id: string) {
   }
 }
 function contextFields(prefix: string, c: Context, local = false) {
-  return `<div class="context-fields"><label class="field"><span class="label">期限${local ? "（這個支柱）" : ""}</span><input id="${prefix}Deadline" maxlength="100" value="${escape(c.deadline)}" placeholder="${local ? "留空沿用整體期限" : "例如：半年內、2027 年 6 月前"}"></label><label class="field"><span class="label">目前起點</span><textarea id="${prefix}State" maxlength="500" rows="2" placeholder="${local ? "這個能力目前做到哪裡？" : "例如：完全新手、已有基礎但停滯半年"}">${escape(c.currentState)}</textarea></label><label class="field"><span class="label">限制條件</span><textarea id="${prefix}Constraints" maxlength="500" rows="2" placeholder="${local ? "局部條件應符合整體時間與預算" : "例如：每週能投入三小時、預算有限"}">${escape(c.constraints)}</textarea></label></div>`;
+  const hours = local
+    ? ""
+    : `<label class="field"><span class="label">每週可投入時間（小時）</span><input id="${prefix}Hours" type="number" inputmode="decimal" min="0" max="168" step="0.5" value="${c.weeklyHours ?? ""}" placeholder="例如：5"></label>`;
+  return `<div class="context-fields">${hours}<label class="field"><span class="label">期限${local ? "（這個支柱）" : ""}</span><input id="${prefix}Deadline" maxlength="100" value="${escape(c.deadline)}" placeholder="${local ? "留空沿用整體期限" : "例如：半年內、2027 年 6 月前"}"></label><label class="field"><span class="label">目前起點</span><textarea id="${prefix}State" maxlength="500" rows="2" placeholder="${local ? "這個能力目前做到哪裡？" : "例如：完全新手、已有基礎但停滯半年"}">${escape(c.currentState)}</textarea></label><label class="field"><span class="label">限制條件</span><textarea id="${prefix}Constraints" maxlength="500" rows="2" placeholder="${local ? "局部條件應符合整體時間與預算" : "例如：每週能投入三小時、預算有限"}">${escape(c.constraints)}</textarea></label></div>`;
 }
 function readContext(prefix: string): Context {
+  const hours = document.querySelector<HTMLInputElement>(`#${prefix}Hours`)?.value.trim();
+  const weeklyHours = hours ? Math.min(168, Math.max(0, Number(hours))) : NaN;
   return contextSchema.parse({
     deadline: $<HTMLInputElement>(`#${prefix}Deadline`).value,
     currentState: $<HTMLTextAreaElement>(`#${prefix}State`).value,
     constraints: $<HTMLTextAreaElement>(`#${prefix}Constraints`).value,
+    ...(Number.isFinite(weeklyHours) ? { weeklyHours } : {}),
   });
 }
 function renderHome() {
@@ -330,8 +339,8 @@ function renderHome() {
           <div class="examples" aria-label="目標範例" role="group">
             ${examples.map((goal, i) => `<button type="button" data-action="example" data-index="${i}">${escape(goal)}</button>`).join("")}
           </div>
-          <details class="context">
-            <summary>＋ 加上期限、起點與限制，讓拆解更貼近你</summary>
+          <details class="context" open>
+            <summary>讓拆解更貼近你：每週時間、期限、起點與限制（建議填寫）</summary>
             ${contextFields("home", draft)}
           </details>
           <div class="submit-row">
@@ -401,6 +410,46 @@ const chartDate = new Intl.DateTimeFormat("zh-TW", {
   day: "numeric",
 });
 
+const frequencyLabel: Record<Frequency, string> = {
+  once: "一次性",
+  daily: "每天",
+  weekly: "每週",
+  monthly: "每月",
+};
+const phaseLabel = ["", "第一階段", "中期", "後期"];
+/** Key-order-independent equality, so re-saving an unchanged atom keeps its check mark. */
+function sameAtom(a: Atom, b: Atom) {
+  const keys: (keyof Atom)[] = ["title", "detail", "kind", "criterion", "minutes", "frequency", "phase"];
+  return keys.every((k) => a[k] === b[k]);
+}
+function atomMeta(a: Atom) {
+  const parts = [
+    a.frequency && frequencyLabel[a.frequency],
+    a.minutes && `${a.minutes} 分鐘`,
+    a.phase && phaseLabel[a.phase],
+  ].filter(Boolean);
+  return parts.length ? `<span class="atom-meta">${parts.join(" · ")}</span>` : "";
+}
+const startHereTag = '<span class="start-here">★ 從這裡開始</span>';
+function formatHours(minutes: number) {
+  const hours = minutes / 60;
+  return hours < 10 ? hours.toFixed(1).replace(/\.0$/, "") : String(Math.round(hours));
+}
+function loadSummary(c: Chart) {
+  const load = phaseOneLoad(c);
+  if (!load) return "";
+  const budget = c.weeklyHours;
+  const over = budget !== undefined && load.minutes > budget * 60 * 1.1;
+  return `<div class="load-summary" data-over="${over}">
+    <h3>第一階段每週負荷</h3>
+    <p><b>約 ${formatHours(load.minutes)} 小時</b>${budget !== undefined ? ` / 你可投入 ${budget} 小時` : ""}</p>
+    ${over
+      ? '<p class="note">超過你可投入的時間。可以編輯行動、調高每週時數，或重新生成讓 AI 重新分配。</p>'
+      : budget === undefined
+        ? '<p class="note">在「編輯目標」填寫每週可投入時間，就能檢查負荷是否合理。</p>'
+        : ""}
+  </div>`;
+}
 function savedMetric(label: string, value: number, max: number, kind: string) {
   return `<span class="saved-metric" data-kind="${kind}">
     <span class="saved-metric-label">${label} <b>${value} / ${max}</b></span>
@@ -473,6 +522,7 @@ function renderChart() {
       ["期限", c.deadline],
       ["起點", c.currentState],
       ["限制", c.constraints],
+      ["每週可投入", c.weeklyHours !== undefined ? `${c.weeklyHours} 小時` : ""],
     ]
       .filter((s) => s[1])
       .map((s) => `<span>${s[0]}：${escape(s[1])}</span>`)
@@ -483,6 +533,7 @@ function renderChart() {
       <section>${selected !== null ? '<div id="branchArea"></div>' : wholeBoard ? renderWholeBoard(c) : overviewGrid(c, p.branches)}</section>
       <aside class="chart-aside">
         ${structureProgress(c, p.branches)}
+        ${loadSummary(c)}
         <div class="chart-aside-actions">
           <button data-action="export">匯出曼陀羅表 ↗</button>
           <button data-action="worlds" ${p.expanded < 8 || c.stale.length ? "disabled" : ""}>前往灯火の八咫 ↗</button>
@@ -535,11 +586,13 @@ function overviewGrid(c: Chart, branches: BranchProgress) {
       </button>`;
     const pillar = c.subGoals[i];
     const { total, done, stale } = branches[i];
+    const firstStep = c.expansions[i]?.find((a) => a.startHere);
     const status = stale ? "待確認" : total ? `${done}/8 已檢核` : "尚未展開";
     return `<button class="cell" data-action="selectPillar" data-index="${i}">
       <span class="cell-number">支柱 0${i + 1}</span>
       <strong>${escape(pillar.title)}</strong>
       <span class="cell-description">${escape(pillar.description || pillar.actionHint)}</span>
+      ${firstStep ? `<span class="first-step">第一步：${escape(firstStep.title)}</span>` : ""}
       <small>${status} <span aria-hidden="true">↗</span></small>
     </button>`;
   });
@@ -561,7 +614,7 @@ function renderBranch() {
   const center = atoms
     ? `<button type="button" class="cell center" data-action="collapse"><small>行動支柱</small><strong>${escape(p.title)}</strong><small class="center-return">← 返回終極目標</small></button>`
     : `<button type="button" class="cell center" data-action="expand"><small>PILLAR 0${i + 1}</small><strong>${escape(p.title)}</strong><small>展開八項行動 ↗</small></button>`;
-  const grid = atoms ? `<div class="grid" aria-label="第二層原子行動九宮格">${POS.map((j) => (j === -1 ? center : `<button class="cell ${actionIndex === j ? "selected" : ""} ${c.doneActions[i + ":" + j] ? "completed" : ""}" data-action="selectAtom" data-index="${j}" aria-controls="atomDetail" aria-expanded="${actionIndex === j}"><span class="cell-number">0${j + 1} / ${atoms[j].kind === "capability" ? "原子能力" : "原子行動"}</span><strong>${escape(atoms[j].title)}</strong><p>${escape(atoms[j].detail)}</p><small>${c.doneActions[i + ":" + j] ? "✓ 已檢核" : "檢視做法與完成標準 ↗"}</small></button>`)).join("")}</div>` : `<div class="grid" aria-label="尚未展開的行動九宮格">${POS.map((j) => j === -1 ? center : '<div class="cell empty-atom" aria-hidden="true"></div>').join("")}</div>`;
+  const grid = atoms ? `<div class="grid" aria-label="第二層原子行動九宮格">${POS.map((j) => (j === -1 ? center : `<button class="cell ${actionIndex === j ? "selected" : ""} ${c.doneActions[i + ":" + j] ? "completed" : ""}" data-action="selectAtom" data-index="${j}" aria-controls="atomDetail" aria-expanded="${actionIndex === j}"><span class="cell-number">0${j + 1} / ${atoms[j].kind === "capability" ? "原子能力" : "原子行動"}</span>${atoms[j].startHere ? startHereTag : ""}<strong>${escape(atoms[j].title)}</strong><p>${escape(atoms[j].detail)}</p>${atomMeta(atoms[j])}<small>${c.doneActions[i + ":" + j] ? "✓ 已檢核" : "檢視做法與完成標準 ↗"}</small></button>`)).join("")}</div>` : `<div class="grid" aria-label="尚未展開的行動九宮格">${POS.map((j) => j === -1 ? center : '<div class="cell empty-atom" aria-hidden="true"></div>').join("")}</div>`;
   const mini = `<button class="overview-mini" data-action="collapse" aria-label="返回第一層曼陀羅九宮格"><span class="mini-grid" aria-hidden="true">${POS.map((j) => `<i class="${j === i ? "mini-active" : j === -1 ? "mini-center" : ""}"></i>`).join("")}</span><span>返回總覽</span></button>`;
   el.innerHTML = `
     <section class="branch" id="branch">
@@ -653,6 +706,7 @@ function renderAtom() {
       <h3 id="atomDetailTitle" tabindex="-1">${escape(atom.title)}</h3>
     </div>
     <div class="detail-panel-body">
+      ${atom.startHere ? startHereTag : ""}${atomMeta(atom)}
       <h4>具體做法</h4>
       <p>${escape(atom.detail)}</p>
       <div class="criterion"><b>${atom.kind === "capability" ? "驗證標準" : "完成標準"}</b>${escape(atom.criterion)}</div>
@@ -730,7 +784,7 @@ let pending: Pending | null = null,
 let finishing = false;
 function outputFormat(op: Operation) {
   return op === "expand"
-    ? '{"actions":[{"title":"動詞開頭的行動或具體能力","detail":"具體做法","kind":"action 或 capability","criterion":"完成或驗證標準"}]}（actions 必須恰好八項）'
+    ? '{"actions":[{"title":"動詞開頭的行動或具體能力","detail":"具體做法","kind":"action 或 capability","criterion":"完成或驗證標準","minutes":15,"frequency":"once、daily、weekly 或 monthly","phase":1,"startHere":false}]}（actions 必須恰好八項，startHere 恰好一項為 true）'
     : op === "pillar"
       ? '{"subGoal":{"title":"支柱名稱","description":"與終極目標的關聯","actionHint":"一個具體行動範例"}}'
       : '{"subGoals":[{"title":"支柱名稱","description":"與終極目標的關聯","actionHint":"一個具體行動範例"}]}（subGoals 必須恰好八項）';
@@ -760,6 +814,7 @@ function openPrompt(op: Operation) {
         deadline: c.deadline,
         currentState: c.currentState,
         constraints: c.constraints,
+        ...(c.weeklyHours !== undefined ? { weeklyHours: c.weeklyHours } : {}),
       },
       note: "",
       ...(op !== "create"
@@ -867,6 +922,7 @@ async function finishGeneration(payload: unknown) {
             deadline: request.input.deadline,
             currentState: request.input.currentState,
             constraints: request.input.constraints,
+            weeklyHours: request.input.weeklyHours,
             subGoals: plan.subGoals,
             expansions: planExpansions(plan),
             revision: 0,
@@ -1025,7 +1081,7 @@ function normalizeOutput(op: Operation, raw: any) {
   return raw;
 }
 function renderReplacementActions(actions: Atom[], label: string, open = false) {
-  return `<details class="replacement-actions"${open ? " open" : ""}><summary>${label}</summary><ol>${actions.map((action) => `<li><strong>${escape(action.title)}</strong><p>${escape(action.detail)}</p><small>驗證標準　${escape(action.criterion)}</small></li>`).join("")}</ol></details>`;
+  return `<details class="replacement-actions"${open ? " open" : ""}><summary>${label}</summary><ol>${actions.map((action) => `<li><strong>${action.startHere ? "★ " : ""}${escape(action.title)}</strong><p>${escape(action.detail)}</p>${atomMeta(action)}<small>驗證標準　${escape(action.criterion)}</small></li>`).join("")}</ol></details>`;
 }
 function renderCandidate() {
   if (!pending) return;
@@ -1094,6 +1150,7 @@ async function adopt() {
       deadline: p.input.deadline,
       currentState: p.input.currentState,
       constraints: p.input.constraints,
+      weeklyHours: p.input.weeklyHours,
       subGoals: (candidate as any).subGoals,
       expansions: {},
       doneActions: {},
@@ -1139,7 +1196,7 @@ function showEdit(kind: "meta" | "pillar" | "atom") {
   if (kind === "pillar")
     body = `<label class="field"><span class="label">支柱名稱</span><input id="editTitle" required maxlength="60" value="${escape(p!.title)}"></label><label class="field"><span class="label">為何有助於終極目標？</span><textarea id="editDescription" maxlength="600">${escape(p!.description)}</textarea></label><label class="field"><span class="label">參考行動方向</span><textarea id="editHint" maxlength="600">${escape(p!.actionHint)}</textarea></label><p class="note">下層內容會保留，並標示為待檢查。</p>`;
   if (kind === "atom")
-    body = `<label class="field"><span class="label">類型</span><select id="editKind"><option value="action" ${a!.kind === "action" ? "selected" : ""}>原子行動</option><option value="capability" ${a!.kind === "capability" ? "selected" : ""}>原子能力</option></select></label><label class="field"><span class="label">名稱</span><input id="editTitle" maxlength="80" required value="${escape(a!.title)}"></label><label class="field"><span class="label">具體做法</span><textarea id="editDetail" required maxlength="1000">${escape(a!.detail)}</textarea></label><label class="field"><span class="label">完成或驗證標準</span><textarea id="editCriterion" required maxlength="500">${escape(a!.criterion)}</textarea></label>`;
+    body = `<label class="field"><span class="label">類型</span><select id="editKind"><option value="action" ${a!.kind === "action" ? "selected" : ""}>原子行動</option><option value="capability" ${a!.kind === "capability" ? "selected" : ""}>原子能力</option></select></label><label class="field"><span class="label">名稱</span><input id="editTitle" maxlength="80" required value="${escape(a!.title)}"></label><label class="field"><span class="label">具體做法</span><textarea id="editDetail" required maxlength="1000">${escape(a!.detail)}</textarea></label><label class="field"><span class="label">完成或驗證標準</span><textarea id="editCriterion" required maxlength="500">${escape(a!.criterion)}</textarea></label><div class="context-fields"><label class="field"><span class="label">頻率</span><select id="editFrequency"><option value="">未設定</option>${frequencies.map((f) => `<option value="${f}" ${a!.frequency === f ? "selected" : ""}>${frequencyLabel[f]}</option>`).join("")}</select></label><label class="field"><span class="label">每次分鐘數</span><input id="editMinutes" type="number" min="1" max="600" step="1" value="${a!.minutes ?? ""}"></label><label class="field"><span class="label">階段</span><select id="editPhase"><option value="">未設定</option>${[1, 2, 3].map((p) => `<option value="${p}" ${a!.phase === p ? "selected" : ""}>${phaseLabel[p]}</option>`).join("")}</select></label></div>`;
   show(
     modal(
       kind === "meta"
@@ -1155,9 +1212,10 @@ function showEdit(kind: "meta" | "pillar" | "atom") {
     const copy = structuredClone(current!);
     if (kind === "meta") {
       copy.goal = $<HTMLTextAreaElement>("#editGoal").value.trim();
+      delete copy.weeklyHours;
       Object.assign(copy, readContext("edit"));
       if (
-        ["goal", "deadline", "currentState", "constraints"].some(
+        ["goal", "deadline", "currentState", "constraints", "weeklyHours"].some(
           (k) => (copy as any)[k] !== (current as any)[k],
         )
       )
@@ -1184,10 +1242,16 @@ function showEdit(kind: "meta" | "pillar" | "atom") {
         kind: $<HTMLSelectElement>("#editKind").value as Atom["kind"],
         criterion: $<HTMLTextAreaElement>("#editCriterion").value.trim(),
       };
-      if (
-        JSON.stringify(copy.expansions[selected!][editIndex]) !==
-        JSON.stringify(c.expansions[selected!][editIndex])
-      )
+      const edited = copy.expansions[selected!][editIndex];
+      const frequency = $<HTMLSelectElement>("#editFrequency").value;
+      const minutes = Number($<HTMLInputElement>("#editMinutes").value);
+      const phase = Number($<HTMLSelectElement>("#editPhase").value);
+      if (frequency) edited.frequency = frequency as Frequency;
+      if (Number.isInteger(minutes) && minutes >= 1 && minutes <= 600) edited.minutes = minutes;
+      if (phase) edited.phase = phase;
+      if (c.expansions[selected!][editIndex].startHere !== undefined)
+        edited.startHere = c.expansions[selected!][editIndex].startHere;
+      if (!sameAtom(copy.expansions[selected!][editIndex], c.expansions[selected!][editIndex]))
         delete copy.doneActions[selected! + ":" + editIndex];
     }
     try {

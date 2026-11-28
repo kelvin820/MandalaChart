@@ -4,7 +4,7 @@ import { z } from "zod";
 import {
   pillarsOutput,
   pillarOutput,
-  atomsOutput,
+  modelAtomsOutput,
   makeBranchesPrompt,
   generationPrompt,
   makePrompt,
@@ -22,7 +22,7 @@ export type ModelEnv = {
 const defaultNvidiaModel = "nvidia/nemotron-3.5-super-vl-120b-a12b";
 const branchesPerRequest = 2;
 const branchBatchOutput = z.object({
-  branches: z.array(atomsOutput).length(branchesPerRequest),
+  branches: z.array(modelAtomsOutput).length(branchesPerRequest),
 });
 
 export function nvidiaConfig(env: ModelEnv) {
@@ -96,7 +96,7 @@ async function completeNvidia<S extends z.ZodType>(
           ],
           stream: false,
           temperature: 0.3,
-          max_tokens: batch ? 5000 : 4096,
+          max_tokens: batch ? 6000 : 4096,
           ...(model === defaultNvidiaModel ? { reasoning_effort: "none" } : {}),
           response_format: {
             type: "json_schema",
@@ -148,7 +148,7 @@ export async function completeStructured(
     input.operation === "pillar"
       ? pillarOutput
       : input.operation === "expand"
-        ? atomsOutput
+        ? modelAtomsOutput
         : pillarsOutput;
   const signal = AbortSignal.timeout(
     input.full ? 180_000 : config.provider === "nvidia" ? 90_000 : 180_000,
@@ -209,7 +209,7 @@ export async function completeStructured(
     const expand = makePrompt("expand", input, pillars, input.index, input.pillarContext);
     const second = await ask(
       { system: expand.system, user: expand.user + noteBlock(input.note) },
-      atomsOutput,
+      modelAtomsOutput,
     );
     return { ...first, ...second };
   }

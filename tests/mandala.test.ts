@@ -13,6 +13,9 @@ import {
   pillarsOutput,
   atomsOutput,
   chartSchema,
+  markFirstStep,
+  modelAtomsOutput,
+  phaseOneLoad,
 } from "../src/domain.ts";
 function req(path: string, method = "GET", body?: unknown, origin?: string) {
   return new Request("https://test.example" + path, {
@@ -386,4 +389,42 @@ test("補充說明超過 1000 字會被拒絕，且不呼叫模型", async () =>
   );
   assert.equal(r.status, 400);
   assert.equal(called, false);
+});
+test("第二層 Prompt 要求時間、頻率、階段與第一步，並帶入每週可投入時間", () => {
+  const c = { ...demoChart(), weeklyHours: 4 };
+  const p = makePrompt("expand", c, c.subGoals, 0);
+  assert.match(p.user, /每週可投入時間：約 4 小時/);
+  assert.match(p.system, /minutes/);
+  assert.match(p.system, /startHere/);
+  assert.match(p.system, /不可只是同一個句型模板/);
+});
+test("模型輸出必須帶規劃欄位；儲存格式仍接受沒有規劃欄位的舊資料", () => {
+  const old = demoChart().expansions[0].map(({ title, detail, kind, criterion }) => ({ title, detail, kind, criterion }));
+  assert.doesNotThrow(() => atomsOutput.parse({ actions: old }));
+  assert.throws(() => modelAtomsOutput.parse({ actions: old }));
+  assert.doesNotThrow(() => modelAtomsOutput.parse({ actions: demoChart().expansions[0] }));
+});
+test("第一步：沒有時挑第一階段最省時的一項，多個時只保留第一個", () => {
+  const base = demoChart().expansions[0].map((a) => ({ ...a, startHere: false }));
+  base[3] = { ...base[3], phase: 1, minutes: 2 };
+  const picked = markFirstStep(base);
+  assert.equal(picked.filter((a) => a.startHere).length, 1);
+  assert.equal(picked[3].startHere, true);
+  const many = markFirstStep(base.map((a) => ({ ...a, startHere: true })));
+  assert.deepEqual(many.map((a) => a.startHere), [true, false, false, false, false, false, false, false]);
+  const legacy = demoChart().expansions[0].map(({ title, detail, kind, criterion }) => ({ title, detail, kind, criterion }));
+  assert.deepEqual(markFirstStep(legacy), legacy);
+  const applied = applyCandidate(demoChart(), "expand", { actions: base }, 2);
+  assert.equal(applied.expansions[2].filter((a) => a.startHere).length, 1);
+});
+test("第一階段每週負荷：重複行動乘以頻率，一次性任務攤在四週", () => {
+  const c = demoChart();
+  // Demo: 8 pillars × (weekly 5 min + once 5 min / 4).
+  assert.deepEqual(phaseOneLoad(c), { minutes: 50, counted: 64 });
+  c.expansions[0][2] = { ...c.expansions[0][2], phase: 1, frequency: "daily", minutes: 10 };
+  assert.equal(phaseOneLoad(c)?.minutes, 120);
+  const legacy = { expansions: { 0: c.expansions[0].map(({ title, detail, kind, criterion }) => ({ title, detail, kind, criterion })) } };
+  assert.equal(phaseOneLoad(legacy), null);
+  assert.equal(chartSchema.parse({ ...demoChart(), weeklyHours: 6 }).weeklyHours, 6);
+  assert.throws(() => chartSchema.parse({ ...demoChart(), weeklyHours: 200 }));
 });
