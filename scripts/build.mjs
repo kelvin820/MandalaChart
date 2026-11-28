@@ -62,7 +62,7 @@ async function collect(dir, prefix = "") {
     if (f.isDirectory()) await collect(join(dir, f.name), relative);
     else {
       const extension = extname(f.name);
-      const base64 = extension === ".woff2";
+      const base64 = extension === ".woff2" || extension === ".png";
       const body = await readFile(
         join(dir, f.name),
         base64 ? "base64" : "utf8",
@@ -74,6 +74,7 @@ async function collect(dir, prefix = "") {
           ".js": "text/javascript; charset=utf-8",
           ".svg": "image/svg+xml",
           ".woff2": "font/woff2",
+          ".png": "image/png",
         }[extension] ?? "text/plain; charset=utf-8";
       files[relative] = { body, type, ...(base64 ? { base64 } : {}) };
     }
