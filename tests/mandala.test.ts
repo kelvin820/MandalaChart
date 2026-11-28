@@ -23,6 +23,13 @@ import {
   orderBranches,
   BranchOrderError,
   fullPlanOutput,
+  setCheckin,
+  recentCheckins,
+  checkedInToday,
+  isDue,
+  isHabit,
+  todayActions,
+  validProgress,
 } from "../src/domain.ts";
 function req(path: string, method = "GET", body?: unknown, origin?: string) {
   return new Request("https://test.example" + path, {
@@ -497,4 +504,65 @@ test("完整生成：模型把同批分支順序對調時，行動仍對回正�
     assert.equal(branch.actions.filter((a) => a.phase === 1).length, 1, "only the first step stays in phase 1");
   });
   assert.doesNotThrow(() => fullPlanOutput.parse(result));
+});
+test("習慣打卡保留日期歷史，可取消今天；第一次打卡算已開始", () => {
+  const c = demoChart();
+  c.expansions[0][0] = { ...c.expansions[0][0], frequency: "daily" };
+  let next = setCheckin(c, "0:0", "2026-11-26", true);
+  next = setCheckin(next, "0:0", "2026-11-28", true);
+  next = setCheckin(next, "0:0", "2026-11-28", true);
+  assert.deepEqual(next.checkins["0:0"], ["2026-11-26", "2026-11-28"]);
+  assert.equal(next.doneActions["0:0"], true);
+  assert.equal(recentCheckins(next, "0:0", "2026-11-28"), 2);
+  assert.equal(recentCheckins(next, "0:0", "2026-12-04"), 1, "only the last 7 days count");
+  assert.equal(checkedInToday(next, "0:0", "2026-11-28"), true);
+  next = setCheckin(next, "0:0", "2026-11-28", false);
+  next = setCheckin(next, "0:0", "2026-11-26", false);
+  assert.equal(next.checkins["0:0"], undefined);
+  assert.equal(next.doneActions["0:0"], undefined);
+  assert.equal(c.checkins["0:0"], undefined, "original chart untouched");
+  assert.equal(chartSchema.parse(next).checkins["0:0"], undefined);
+  assert.throws(() => chartSchema.parse({ ...c, checkins: { "0:0": ["28/11/2026"] } }));
+});
+test("到期判斷：每天、每週、每月依期間；一次性看完成標記", () => {
+  const c = demoChart();
+  const daily = { ...c.expansions[0][0], frequency: "daily" as const };
+  const weekly = { ...c.expansions[0][0], frequency: "weekly" as const };
+  c.checkins = { "0:0": ["2026-11-25"] };
+  assert.equal(isDue(c, "0:0", daily, "2026-11-28"), true);
+  assert.equal(isDue(c, "0:0", weekly, "2026-11-28"), false);
+  assert.equal(isDue(c, "0:0", weekly, "2026-12-02"), true);
+  const once = { ...c.expansions[0][1], frequency: "once" as const };
+  assert.equal(isDue(c, "0:1", once, "2026-11-28"), true);
+  c.doneActions["0:1"] = true;
+  assert.equal(isDue(c, "0:1", once, "2026-11-28"), false);
+});
+test("今日行動：最多三件、第一步優先、分散到不同支柱、只看最早未完成的階段", () => {
+  const c = demoChart();
+  const today = "2026-11-28";
+  const items = todayActions(c, today);
+  assert.equal(items.length, 3);
+  assert.ok(items.every((i) => i.atom.startHere), "first steps come first");
+  assert.equal(new Set(items.map((i) => i.pillar)).size, 3);
+  assert.ok(items.every((i) => i.atom.phase === 1));
+  // Finish all phase-1 work: today's list moves on to phase 2.
+  let done = c;
+  for (const [p, list] of Object.entries(c.expansions))
+    list.forEach((a, j) => {
+      if (a.phase !== 1) return;
+      done = isHabit(a) ? setCheckin(done, `${p}:${j}`, today, true) : { ...done, doneActions: { ...done.doneActions, [`${p}:${j}`]: true } };
+    });
+  const later = todayActions(done, today);
+  assert.equal(later.length, 3);
+  assert.ok(later.every((i) => i.atom.phase === 2));
+  // Pillars awaiting review still contribute; their actions remain the user's plan.
+  assert.equal(todayActions({ ...c, stale: [0, 1, 2, 3, 4, 5, 6, 7] }, today).length, 3);
+});
+test("清除分支或整張重生時一併清掉打卡紀錄；無效鍵會被移除", () => {
+  const c = setCheckin(demoChart(), "2:0", "2026-11-28", true);
+  const replaced = applyCandidate(c, "expand", { actions: demoChart().expansions[2] }, 2);
+  assert.equal(replaced.checkins["2:0"], undefined);
+  const orphan = { ...c, expansions: { ...c.expansions } };
+  delete orphan.expansions[2];
+  assert.equal(validProgress(orphan).checkins["2:0"], undefined);
 });

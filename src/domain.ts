@@ -124,6 +124,13 @@ export const chartSchema = z.object({
   doneActions: z
     .record(z.string().regex(/^[0-7]:[0-7]$/), z.boolean())
     .default({}),
+  // Local calendar dates (YYYY-MM-DD) on which a recurring action was done.
+  checkins: z
+    .record(
+      z.string().regex(/^[0-7]:[0-7]$/),
+      z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(400),
+    )
+    .default({}),
   stale: z.array(z.number().int().min(0).max(7)).default([]),
   revision: z.number().int().nonnegative(),
   createdAt: z.string().datetime(),
@@ -313,6 +320,8 @@ export function clearBranch(c: Chart, i: number) {
   delete c.expansions[String(i)];
   for (const k of Object.keys(c.doneActions))
     if (k.startsWith(i + ":")) delete c.doneActions[k];
+  for (const k of Object.keys(c.checkins ?? {}))
+    if (k.startsWith(i + ":")) delete c.checkins[k];
   c.stale = c.stale.filter((x) => x !== i);
 }
 export function applyCandidate(
@@ -329,6 +338,7 @@ export function applyCandidate(
     c.subGoals = plan?.subGoals ?? pillarsOutput.parse(raw).subGoals;
     c.expansions = plan ? planExpansions(plan) : {};
     c.doneActions = {};
+    c.checkins = {};
     c.pillarContexts = {};
     c.stale = [];
   } else if (op === "pillar" && index !== undefined) {
@@ -350,5 +360,95 @@ export function validProgress(c: Chart) {
     const [i, j] = k.split(":");
     if (!c.expansions[i]?.[+j]) delete c.doneActions[k];
   }
+  for (const k of Object.keys(c.checkins ?? {})) {
+    const [i, j] = k.split(":");
+    if (!c.expansions[i]?.[+j]) delete c.checkins[k];
+  }
   return c;
+}
+
+// ---- Check-ins and today's actions ----
+
+const periodDays: Record<Exclude<Frequency, "once">, number> = {
+  daily: 1,
+  weekly: 7,
+  monthly: 30,
+};
+/** Recurring actions keep a dated history; one-time actions use doneActions. */
+export function isHabit(a: Atom): a is Atom & { frequency: "daily" | "weekly" | "monthly" } {
+  return a.frequency === "daily" || a.frequency === "weekly" || a.frequency === "monthly";
+}
+/** The viewer's local calendar date as YYYY-MM-DD. */
+export function localDate(d = new Date()) {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function daysBetween(from: string, to: string) {
+  return Math.round((Date.parse(to + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) / 86_400_000);
+}
+/** Check-in count within the last `days` days, today included. */
+export function recentCheckins(c: Chart, key: string, today: string, days = 7) {
+  return (c.checkins[key] ?? []).filter((d) => {
+    const ago = daysBetween(d, today);
+    return ago >= 0 && ago < days;
+  }).length;
+}
+export function checkedInToday(c: Chart, key: string, today: string) {
+  return (c.checkins[key] ?? []).includes(today);
+}
+/** Whether an action still needs doing in its current period. */
+export function isDue(c: Chart, key: string, a: Atom, today: string) {
+  if (!isHabit(a)) return !c.doneActions[key];
+  return recentCheckins(c, key, today, periodDays[a.frequency]) === 0;
+}
+/** Records (or, with undo, removes) today's check-in. The first check-in also marks the action as started. */
+export function setCheckin(chart: Chart, key: string, today: string, done: boolean): Chart {
+  const c = structuredClone(chart);
+  const dates = new Set(c.checkins[key] ?? []);
+  if (done) dates.add(today);
+  else dates.delete(today);
+  const sorted = [...dates].sort().slice(-400);
+  if (sorted.length) {
+    c.checkins[key] = sorted;
+    c.doneActions[key] = true;
+  } else {
+    delete c.checkins[key];
+    delete c.doneActions[key];
+  }
+  return c;
+}
+export type TodayItem = { pillar: number; action: number; key: string; atom: Atom };
+/**
+ * Up to `limit` actions to do today: due items from the earliest unfinished
+ * phase, first steps first, then cheaper items, spread across pillars.
+ */
+export function todayActions(c: Chart, today: string, limit = 3): TodayItem[] {
+  const due: TodayItem[] = [];
+  for (const [p, list] of Object.entries(c.expansions)) {
+    list.forEach((atom, action) => {
+      const key = `${p}:${action}`;
+      if (isDue(c, key, atom, today)) due.push({ pillar: +p, action, key, atom });
+    });
+  }
+  if (!due.length) return [];
+  const phase = Math.min(...due.map(({ atom }) => atom.phase ?? 1));
+  const ranked = due
+    .filter(({ atom }) => (atom.phase ?? 1) === phase)
+    .sort(
+      (a, b) =>
+        Number(!!b.atom.startHere) - Number(!!a.atom.startHere) ||
+        (a.atom.minutes ?? 999) - (b.atom.minutes ?? 999) ||
+        a.pillar - b.pillar ||
+        a.action - b.action,
+    );
+  const picked: TodayItem[] = [];
+  const pillars = new Set<number>();
+  for (const item of ranked)
+    if (picked.length < limit && !pillars.has(item.pillar)) {
+      picked.push(item);
+      pillars.add(item.pillar);
+    }
+  for (const item of ranked)
+    if (picked.length < limit && !picked.includes(item)) picked.push(item);
+  return picked;
 }

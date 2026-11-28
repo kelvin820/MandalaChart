@@ -117,6 +117,7 @@ export function demoChart(): Chart {
     pillarContexts: {},
     expansions: {},
     doneActions: {},
+    checkins: {},
     stale: [],
     revision: 0,
     createdAt: new Date().toISOString(),

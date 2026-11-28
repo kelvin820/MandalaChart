@@ -2010,3 +2010,72 @@ dialog::backdrop {
 .load-summary[data-over="true"] b {
   color: var(--danger);
 }
+
+/* Phase 3: today panel and check-ins */
+.today-panel {
+  margin: 0 0 18px;
+  border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border));
+  border-radius: 14px;
+  padding: 16px 18px;
+  background: var(--surface);
+}
+.today-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.today-heading h2 {
+  margin: 0;
+  font-family: var(--display-font);
+  font-size: 18px;
+  color: var(--heading);
+}
+.today-heading span {
+  font: 12px monospace;
+  color: var(--dim);
+}
+.today-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.today-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-raised);
+}
+.today-item div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.today-item small {
+  font-size: 11px;
+  color: var(--dim);
+}
+.today-item strong {
+  font-size: 15px;
+  color: var(--ink);
+}
+.today-item button {
+  flex: none;
+}
+.checkin-history {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+@media (max-width: 560px) {
+  .today-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

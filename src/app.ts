@@ -11,6 +11,12 @@ import {
   clearBranch,
   frequencies,
   phaseOneLoad,
+  isHabit,
+  localDate,
+  recentCheckins,
+  checkedInToday,
+  setCheckin,
+  todayActions,
   type Frequency,
   type Chart,
   type Context,
@@ -435,6 +441,39 @@ function formatHours(minutes: number) {
   const hours = minutes / 60;
   return hours < 10 ? hours.toFixed(1).replace(/\.0$/, "") : String(Math.round(hours));
 }
+/** Status line under an action cell: habits show recent check-ins, one-time tasks show done. */
+function cellStatus(c: Chart, key: string, a: Atom) {
+  if (isHabit(a)) {
+    const today = localDate();
+    if (checkedInToday(c, key, today)) return "✓ 今天已打卡";
+    const recent = recentCheckins(c, key, today);
+    return recent ? `近 7 天打卡 ${recent} 次` : "檢視做法並打卡 ↗";
+  }
+  return c.doneActions[key] ? "✓ 已檢核" : "檢視做法與完成標準 ↗";
+}
+function todayPanel(c: Chart) {
+  const today = localDate();
+  const items = todayActions(c, today);
+  if (!Object.keys(c.expansions).length) return "";
+  const body = items.length
+    ? `<ol class="today-list" role="list">${items
+        .map(
+          ({ pillar, key, atom }) => `<li class="today-item">
+        <div>
+          <small>支柱 0${pillar + 1} · ${escape(c.subGoals[pillar].title)}</small>
+          <strong>${atom.startHere ? "★ " : ""}${escape(atom.title)}</strong>
+          ${atomMeta(atom)}
+        </div>
+        <button type="button" class="amber" data-action="checkin" data-key="${key}">${isHabit(atom) ? "✓ 今天打卡" : "✓ 完成"}</button>
+      </li>`,
+        )
+        .join("")}</ol>`
+    : '<p class="note">今天該做的都完成了。明天再回來看看下一步。</p>';
+  return `<section class="today-panel" aria-labelledby="todayTitle">
+    <div class="today-heading"><h2 id="todayTitle" tabindex="-1">今天先做這幾件</h2><span>${today}</span></div>
+    ${body}
+  </section>`;
+}
 function loadSummary(c: Chart) {
   const load = phaseOneLoad(c);
   if (!load) return "";
@@ -529,6 +568,7 @@ function renderChart() {
       .join("") || "<span>尚未設定定位資訊，可隨時編輯目標補充。</span>"
   }</div></div><div class="chart-progress"><div>支柱展開 ${p.expanded}/8　·　行動檢核 ${p.done}/64</div><div class="progress-track"><i style="width:${p.done / 64 * 100}%"></i></div></div></div>
     ${c.stale.length ? '<div class="stale-warning">上層目標或支柱已修改，部分行動需要重新檢查。舊內容仍保留，確認適用或重新生成後即可更新。</div>' : ""}
+    ${selected === null && !wholeBoard ? todayPanel(c) : ""}
     <div class="chart-layout">
       <section>${selected !== null ? '<div id="branchArea"></div>' : wholeBoard ? renderWholeBoard(c) : overviewGrid(c, p.branches)}</section>
       <aside class="chart-aside">
@@ -614,7 +654,7 @@ function renderBranch() {
   const center = atoms
     ? `<button type="button" class="cell center" data-action="collapse"><small>行動支柱</small><strong>${escape(p.title)}</strong><small class="center-return">← 返回終極目標</small></button>`
     : `<button type="button" class="cell center" data-action="expand"><small>PILLAR 0${i + 1}</small><strong>${escape(p.title)}</strong><small>展開八項行動 ↗</small></button>`;
-  const grid = atoms ? `<div class="grid" aria-label="第二層原子行動九宮格">${POS.map((j) => (j === -1 ? center : `<button class="cell ${actionIndex === j ? "selected" : ""} ${c.doneActions[i + ":" + j] ? "completed" : ""}" data-action="selectAtom" data-index="${j}" aria-controls="atomDetail" aria-expanded="${actionIndex === j}"><span class="cell-number">0${j + 1} / ${atoms[j].kind === "capability" ? "原子能力" : "原子行動"}</span>${atoms[j].startHere ? startHereTag : ""}<strong>${escape(atoms[j].title)}</strong><p>${escape(atoms[j].detail)}</p>${atomMeta(atoms[j])}<small>${c.doneActions[i + ":" + j] ? "✓ 已檢核" : "檢視做法與完成標準 ↗"}</small></button>`)).join("")}</div>` : `<div class="grid" aria-label="尚未展開的行動九宮格">${POS.map((j) => j === -1 ? center : '<div class="cell empty-atom" aria-hidden="true"></div>').join("")}</div>`;
+  const grid = atoms ? `<div class="grid" aria-label="第二層原子行動九宮格">${POS.map((j) => (j === -1 ? center : `<button class="cell ${actionIndex === j ? "selected" : ""} ${c.doneActions[i + ":" + j] ? "completed" : ""}" data-action="selectAtom" data-index="${j}" aria-controls="atomDetail" aria-expanded="${actionIndex === j}"><span class="cell-number">0${j + 1} / ${atoms[j].kind === "capability" ? "原子能力" : "原子行動"}</span>${atoms[j].startHere ? startHereTag : ""}<strong>${escape(atoms[j].title)}</strong><p>${escape(atoms[j].detail)}</p>${atomMeta(atoms[j])}<small>${cellStatus(c, i + ":" + j, atoms[j])}</small></button>`)).join("")}</div>` : `<div class="grid" aria-label="尚未展開的行動九宮格">${POS.map((j) => j === -1 ? center : '<div class="cell empty-atom" aria-hidden="true"></div>').join("")}</div>`;
   const mini = `<button class="overview-mini" data-action="collapse" aria-label="返回第一層曼陀羅九宮格"><span class="mini-grid" aria-hidden="true">${POS.map((j) => `<i class="${j === i ? "mini-active" : j === -1 ? "mini-center" : ""}"></i>`).join("")}</span><span>返回總覽</span></button>`;
   el.innerHTML = `
     <section class="branch" id="branch">
@@ -698,7 +738,11 @@ function renderAtom() {
   }
   const c = current!;
   const atom = c.expansions[selected][actionIndex];
-  const done = !!c.doneActions[selected + ":" + actionIndex];
+  const key = selected + ":" + actionIndex;
+  const habit = isHabit(atom);
+  const today = localDate();
+  const done = habit ? checkedInToday(c, key, today) : !!c.doneActions[key];
+  const history = c.checkins[key] ?? [];
   panel.innerHTML = `
     <div class="detail-panel-heading">
       <span class="badge">${atom.kind === "capability" ? "原子能力" : "原子行動"}</span>
@@ -710,9 +754,10 @@ function renderAtom() {
       <h4>具體做法</h4>
       <p>${escape(atom.detail)}</p>
       <div class="criterion"><b>${atom.kind === "capability" ? "驗證標準" : "完成標準"}</b>${escape(atom.criterion)}</div>
+      ${habit ? `<p class="checkin-history">近 7 天打卡 ${recentCheckins(c, key, today)} 次 · 累計 ${history.length} 次${history.length ? ` · 最近 ${history[history.length - 1]}` : ""}</p>` : ""}
     </div>
     <div class="detail-panel-actions">
-      <button type="button" data-action="toggleDone" class="${done ? "" : "amber"}" aria-pressed="${done}">${done ? "取消完成標記" : "✓ 標記完成"}</button>
+      <button type="button" data-action="toggleDone" class="${done ? "" : "amber"}" aria-pressed="${done}">${habit ? (done ? "取消今天打卡" : "✓ 今天打卡") : done ? "取消完成標記" : "✓ 標記完成"}</button>
       <button type="button" data-action="editAtom">編輯內容</button>
     </div>`;
   panel.hidden = false;
@@ -1612,13 +1657,37 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     toast("已確認這些內容仍適用。");
     return;
   }
+  if (action === "checkin") {
+    const key = button.dataset.key!;
+    const [p, a] = key.split(":").map(Number);
+    const atom = current?.expansions[p]?.[a];
+    if (!atom) return;
+    button.setAttribute("disabled", "");
+    const today = localDate();
+    const next = isHabit(atom)
+      ? setCheckin(current!, key, today, true)
+      : { ...structuredClone(current!), doneActions: { ...current!.doneActions, [key]: true } };
+    try {
+      await saveChart(next);
+      renderChart();
+      toast(isHabit(atom) ? `已打卡：${atom.title}` : `已完成：${atom.title}`);
+      document.querySelector<HTMLElement>("#todayTitle")?.focus?.({ preventScroll: true });
+    } finally {
+      button.removeAttribute("disabled");
+    }
+    return;
+  }
   if (action === "toggleDone") {
     if (selected === null || actionIndex === null) return;
     const wasFocused = document.activeElement === button;
     button.setAttribute("disabled", "");
-    const c = structuredClone(current!),
-      key = selected + ":" + actionIndex;
-    c.doneActions[key] = !c.doneActions[key];
+    const key = selected + ":" + actionIndex;
+    const atom = current!.expansions[selected][actionIndex];
+    let c = structuredClone(current!);
+    if (isHabit(atom)) {
+      const today = localDate();
+      c = setCheckin(c, key, today, !checkedInToday(c, key, today));
+    } else c.doneActions[key] = !c.doneActions[key];
     try {
       await saveChart(c);
       const restoreFocus = wasFocused && button.isConnected &&
