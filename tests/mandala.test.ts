@@ -16,6 +16,13 @@ import {
   markFirstStep,
   modelAtomsOutput,
   phaseOneLoad,
+  pillarBudget,
+  makeBranchesPrompt,
+  fitPhaseOne,
+  weeklyMinutes,
+  orderBranches,
+  BranchOrderError,
+  fullPlanOutput,
 } from "../src/domain.ts";
 function req(path: string, method = "GET", body?: unknown, origin?: string) {
   return new Request("https://test.example" + path, {
@@ -427,4 +434,67 @@ test("第一階段每週負荷：重複行動乘以頻率，一次性任務攤�
   assert.equal(phaseOneLoad(legacy), null);
   assert.equal(chartSchema.parse({ ...demoChart(), weeklyHours: 6 }).weeklyHours, 6);
   assert.throws(() => chartSchema.parse({ ...demoChart(), weeklyHours: 200 }));
+});
+test("Prompt 帶入每個支柱的具體分鐘上限，批次要求標註支柱名稱", () => {
+  const c = { ...demoChart(), weeklyHours: 3 };
+  assert.equal(pillarBudget(3), 23);
+  assert.match(makePrompt("expand", c, c.subGoals, 0).user, /約 23 分鐘/);
+  const batch = makeBranchesPrompt(c, c.subGoals, 2, 2);
+  assert.match(batch.user, /每個支柱各自的 phase 1 各項加總約 23 分鐘/);
+  assert.match(batch.user, /pillar 填入該支柱的完整名稱/);
+  const noBudget = { ...demoChart(), weeklyHours: undefined };
+  assert.doesNotMatch(makePrompt("expand", noBudget, noBudget.subGoals, 0).user, /第一階段每週上限/);
+});
+test("第一階段超出預算時，把最費時的項目延後到中期，但保留第一步", () => {
+  const base = demoChart().expansions[0].map((a, i) => ({
+    ...a,
+    phase: 1,
+    frequency: "daily" as const,
+    minutes: 10 + i,
+    startHere: i === 7,
+  }));
+  const fitted = fitPhaseOne(base, 200);
+  const load = fitted.filter((a) => a.phase === 1).reduce((s, a) => s + weeklyMinutes(a), 0);
+  assert.ok(load <= 200, `phase-1 load ${load}`);
+  assert.equal(fitted[7].phase, 1, "first step stays in phase 1");
+  assert.equal(fitted[6].phase, 2, "most expensive non-first item is deferred");
+  assert.deepEqual(fitPhaseOne(base, undefined), base);
+});
+test("批次分支依支柱名稱排回正確順序；對不上時拒絕", () => {
+  const a = { pillar: "旅行詞彙", actions: [] }, b = { pillar: "基礎發音", actions: [] };
+  assert.deepEqual(orderBranches([a, b], ["基礎發音", "旅行詞彙"]), [b, a]);
+  assert.deepEqual(orderBranches([{ ...a, pillar: "2. 旅行詞彙" }, b], ["基礎發音", "旅行詞彙"]).map((x) => x.pillar), ["基礎發音", "2. 旅行詞彙"]);
+  assert.throws(() => orderBranches([a, { pillar: "完全無關", actions: [] }], ["基礎發音", "旅行詞彙"]), BranchOrderError);
+  assert.throws(() => orderBranches([a, a], ["基礎發音", "旅行詞彙"]), BranchOrderError);
+});
+test("完整生成：模型把同批分支順序對調時，行動仍對回正確支柱並符合預算", async () => {
+  const c = demoChart();
+  const input = generationSchema.parse({ ...gen(), full: true, weeklyHours: 3 });
+  const heavy = (i: number) => c.expansions[i].map((a, j) => ({ ...a, phase: 1, frequency: "daily", minutes: 20, startHere: j === 0, title: `${c.subGoals[i].title}-${j}` }));
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const user = JSON.parse(String(init?.body)).messages[1].content as string;
+    const match = user.match(/要展開的支柱：\n(\d+)\./);
+    let content: unknown = { subGoals: c.subGoals };
+    if (match) {
+      const first = Number(match[1]) - 1;
+      // Reversed on purpose.
+      content = { branches: [first + 1, first].map((i) => ({ pillar: c.subGoals[i].title, actions: heavy(i) })) };
+    }
+    return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(content) } }] }), { status: 200 });
+  }) as typeof fetch;
+  let result: any;
+  try {
+    result = await completeStructured(input, { NVIDIA_API_KEY: "test-only-not-a-real-key" });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(result.branches.length, 8);
+  result.branches.forEach((branch: { actions: { title: string; phase: number; startHere: boolean }[] }, i: number) => {
+    assert.ok(branch.actions[0].title.startsWith(c.subGoals[i].title), `branch ${i} matches its pillar`);
+    assert.equal("pillar" in branch, false);
+    assert.equal(branch.actions.filter((a) => a.startHere).length, 1);
+    assert.equal(branch.actions.filter((a) => a.phase === 1).length, 1, "only the first step stays in phase 1");
+  });
+  assert.doesNotThrow(() => fullPlanOutput.parse(result));
 });

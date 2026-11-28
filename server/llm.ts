@@ -9,6 +9,9 @@ import {
   generationPrompt,
   makePrompt,
   noteBlock,
+  orderBranches,
+  finishActions,
+  BranchOrderError,
   type Generation,
   type Prompt,
 } from "../src/domain.ts";
@@ -22,7 +25,9 @@ export type ModelEnv = {
 const defaultNvidiaModel = "nvidia/nemotron-3.5-super-vl-120b-a12b";
 const branchesPerRequest = 2;
 const branchBatchOutput = z.object({
-  branches: z.array(modelAtomsOutput).length(branchesPerRequest),
+  branches: z
+    .array(modelAtomsOutput.extend({ pillar: z.string().trim().min(1).max(80) }))
+    .length(branchesPerRequest),
 });
 
 export function nvidiaConfig(env: ModelEnv) {
@@ -180,21 +185,32 @@ export async function completeStructured(
     const batches = await Promise.all(
       Array.from(
         { length: first.subGoals.length / branchesPerRequest },
-        (_, i) =>
-          ask(
-            makeBranchesPrompt(
-              input,
-              first.subGoals,
-              i * branchesPerRequest,
-              branchesPerRequest,
-              input.note,
-            ),
+        async (_, i) => {
+          const start = i * branchesPerRequest;
+          const { branches } = await ask(
+            makeBranchesPrompt(input, first.subGoals, start, branchesPerRequest, input.note),
             branchBatchOutput,
             true,
-          ),
+          );
+          const titles = first.subGoals
+            .slice(start, start + branchesPerRequest)
+            .map((pillar) => pillar.title);
+          try {
+            return orderBranches(branches, titles);
+          } catch (error) {
+            if (error instanceof BranchOrderError)
+              throw new NvidiaGenerationError("AI 回傳的行動與支柱對不上，原內容沒有被替換，請再試一次。");
+            throw error;
+          }
+        },
       ),
     );
-    return { ...first, branches: batches.flatMap(({ branches }) => branches) };
+    return {
+      ...first,
+      branches: batches.flat().map(({ actions }) => ({
+        actions: finishActions(actions, input.weeklyHours),
+      })),
+    };
   }
   if (
     input.full &&
@@ -211,7 +227,10 @@ export async function completeStructured(
       { system: expand.system, user: expand.user + noteBlock(input.note) },
       modelAtomsOutput,
     );
-    return { ...first, ...second };
+    return { ...first, actions: finishActions(second.actions, input.weeklyHours) };
   }
-  return ask(prompt, schema);
+  const result = await ask(prompt, schema);
+  return input.operation === "expand" && "actions" in result
+    ? { actions: finishActions(result.actions, input.weeklyHours) }
+    : result;
 }
