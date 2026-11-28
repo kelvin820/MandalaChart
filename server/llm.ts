@@ -6,8 +6,11 @@ import {
   pillarOutput,
   atomsOutput,
   makeBranchesPrompt,
+  generationPrompt,
   makePrompt,
+  noteBlock,
   type Generation,
+  type Prompt,
 } from "../src/domain.ts";
 export type ModelEnv = {
   NVIDIA_API_KEY?: string;
@@ -66,7 +69,7 @@ const nvidiaResponse = z.object({
 });
 
 async function completeNvidia<S extends z.ZodType>(
-  input: Pick<Generation, "system" | "user">,
+  input: Prompt,
   config: NonNullable<ReturnType<typeof nvidiaConfig>>,
   schema: S,
   signal: AbortSignal,
@@ -151,7 +154,7 @@ export async function completeStructured(
     input.full ? 180_000 : config.provider === "nvidia" ? 90_000 : 180_000,
   );
   async function ask<S extends z.ZodType>(
-    prompts: Pick<Generation, "system" | "user">,
+    prompts: Prompt,
     format: S,
     batch = false,
   ): Promise<z.output<S>> {
@@ -169,8 +172,10 @@ export async function completeStructured(
     return format.parse(result.output);
   }
 
+  // Prompts are always rebuilt here from structured fields; the client never supplies them.
+  const prompt = generationPrompt(input);
   if (input.full && (input.operation === "create" || input.operation === "all")) {
-    const first = await ask(input, pillarsOutput);
+    const first = await ask(prompt, pillarsOutput);
     await onActions?.();
     const batches = await Promise.all(
       Array.from(
@@ -182,6 +187,7 @@ export async function completeStructured(
               first.subGoals,
               i * branchesPerRequest,
               branchesPerRequest,
+              input.note,
             ),
             branchBatchOutput,
             true,
@@ -196,15 +202,16 @@ export async function completeStructured(
     input.subGoals &&
     input.index !== undefined
   ) {
-    const first = await ask(input, pillarOutput);
+    const first = await ask(prompt, pillarOutput);
     const pillars = input.subGoals.slice();
     pillars[input.index] = first.subGoal;
     await onActions?.();
+    const expand = makePrompt("expand", input, pillars, input.index, input.pillarContext);
     const second = await ask(
-      makePrompt("expand", input, pillars, input.index, input.pillarContext),
+      { system: expand.system, user: expand.user + noteBlock(input.note) },
       atomsOutput,
     );
     return { ...first, ...second };
   }
-  return ask(input, schema);
+  return ask(prompt, schema);
 }

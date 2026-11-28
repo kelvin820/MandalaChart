@@ -2,7 +2,7 @@ import { boardViewBox, pillarArrows, sheetHeight, sheetWidth, svgChart } from ".
 import {
   chartSchema,
   contextSchema,
-  makePrompt,
+  generationPrompt,
   validateOutput,
   applyCandidate,
   fullPlanOutput,
@@ -749,14 +749,6 @@ function openPrompt(op: Operation) {
   const local = op === "expand" || (op === "pillar" && full)
     ? readContext("pillar")
     : undefined;
-  const prompts = makePrompt(
-    op,
-    c,
-    op === "create" ? [] : current!.subGoals,
-    selected ?? undefined,
-    local,
-  );
-  prompts.user += "\n\n回傳 JSON 格式：" + outputFormat(op);
   pending = {
     input: {
       requestId: crypto.randomUUID(),
@@ -769,7 +761,7 @@ function openPrompt(op: Operation) {
         currentState: c.currentState,
         constraints: c.constraints,
       },
-      ...prompts,
+      note: "",
       ...(op !== "create"
         ? { subGoals: structuredClone(current!.subGoals) }
         : {}),
@@ -784,8 +776,17 @@ function openPrompt(op: Operation) {
   if (op === "create" && full) void startGeneration();
   else renderPrompt();
 }
+/** The same prompts the server will build, plus the JSON shape for external models. */
+function promptPreview(input: Generation) {
+  const prompt = generationPrompt(input);
+  return {
+    system: prompt.system,
+    user: prompt.user + "\n\n回傳 JSON 格式：" + outputFormat(input.operation),
+  };
+}
 function renderPrompt() {
   const p = pending!;
+  const preview = promptPreview({ ...p.input, note: "" });
   const name = {
     create: "生成八個行動支柱",
     all: p.input.full ? "重新生成整張曼陀羅表" : "重新生成八個支柱",
@@ -795,25 +796,19 @@ function renderPrompt() {
   show(
     modal(
       name,
-      `<p>你的目標與兩層條件已整理成 Prompt。可以直接生成，也可以先調整說明。</p>${!ready ? '<div class="notice">AI 尚未完成連線。可先試用範例，或複製 Prompt 到外部模型，再貼回 JSON 結果。</div>' : ""}<details><summary>教練指引（System Prompt）</summary><textarea id="systemPrompt" class="prompt-editor prompt-system" maxlength="10000" aria-label="教練系統指引">${escape(p.input.system)}</textarea></details><div class="prompt-row" style="margin-top:17px"><label for="userPrompt" class="label">這次要交給 AI 的資訊</label><button data-action="copyPrompt">複製完整 Prompt</button></div><textarea id="userPrompt" class="prompt-editor" maxlength="15000" aria-label="使用者 Prompt">${escape(p.input.user)}</textarea><div id="promptError" role="alert" class="modal-error"></div><details class="external"><summary>使用外部 LLM：貼入生成結果</summary><p class="note">請貼上符合上方格式的 JSON；採用前會檢查結構與項目數。</p><textarea id="externalJson" aria-label="外部模型 JSON 結果" placeholder='{"subGoals": [...]}'></textarea><button data-action="externalResult">驗證並預覽結果</button></details>`,
+      `<p>你的目標與兩層條件已整理成 Prompt。可以直接生成，也可以補充說明給 AI 參考。</p>${!ready ? '<div class="notice">AI 尚未完成連線。可先試用範例，或複製 Prompt 到外部模型，再貼回 JSON 結果。</div>' : ""}<details><summary>教練指引（System Prompt）</summary><textarea id="systemPrompt" class="prompt-editor prompt-system" readonly aria-label="教練系統指引">${escape(preview.system)}</textarea></details><div class="prompt-row" style="margin-top:17px"><label for="userPrompt" class="label">這次要交給 AI 的資訊</label><button data-action="copyPrompt">複製完整 Prompt</button></div><textarea id="userPrompt" class="prompt-editor" readonly aria-label="使用者 Prompt">${escape(preview.user)}</textarea><label for="promptNote" class="label" style="margin-top:14px;display:block">補充說明（選填）</label><textarea id="promptNote" class="prompt-editor" maxlength="1000" placeholder="例如：偏好晨間練習、已有日文課本、希望多一些口說練習" aria-label="給 AI 的補充說明">${escape(p.input.note ?? "")}</textarea><p class="note">教練指引與任務由系統產生；補充說明最多 1000 字，會作為規劃參考交給 AI。</p><div id="promptError" role="alert" class="modal-error"></div><details class="external"><summary>使用外部 LLM：貼入生成結果</summary><p class="note">請貼上符合上方格式的 JSON；採用前會檢查結構與項目數。</p><textarea id="externalJson" aria-label="外部模型 JSON 結果" placeholder='{"subGoals": [...]}'></textarea><button data-action="externalResult">驗證並預覽結果</button></details>`,
       `<button data-action="cancelPrompt">取消</button><button class="primary" data-action="runGeneration" ${!ready ? "disabled" : ""}>交給 AI 生成 ↗</button>`,
     ),
   );
 }
 function syncPrompt() {
   if (!pending) return;
-  if (document.querySelector("#systemPrompt"))
-    pending.input.system = $<HTMLTextAreaElement>("#systemPrompt").value;
-  if (document.querySelector("#userPrompt"))
-    pending.input.user = $<HTMLTextAreaElement>("#userPrompt").value;
+  if (document.querySelector("#promptNote"))
+    pending.input.note = $<HTMLTextAreaElement>("#promptNote").value.slice(0, 1000);
 }
 async function startGeneration() {
   syncPrompt();
-  if (!pending || !pending.input.system.trim() || !pending.input.user.trim()) {
-    if (document.querySelector("#promptError"))
-      $("#promptError").textContent = "Prompt 不能空白。";
-    return;
-  }
+  if (!pending) return;
   if (sessionStorage.getItem("mandala-pending")) return;
   pending.createdAt = Date.now();
   sessionStorage.setItem("mandala-pending", JSON.stringify(pending));
@@ -1576,8 +1571,9 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
   if (action === "copyPrompt") {
     syncPrompt();
     try {
+      const prompt = promptPreview(pending!.input);
       await navigator.clipboard.writeText(
-        `【教練指引】\n${pending!.input.system}\n\n【任務】\n${pending!.input.user}`,
+        `【教練指引】\n${prompt.system}\n\n【任務】\n${prompt.user}`,
       );
       toast("已複製完整 Prompt。");
     } catch {
