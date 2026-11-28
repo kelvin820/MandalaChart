@@ -17,6 +17,11 @@ import {
   checkedInToday,
   setCheckin,
   todayActions,
+  setDone,
+  weeklyReview,
+  reviewNote,
+  shareSummary,
+  STUCK_DAYS,
   type Frequency,
   type Chart,
   type Context,
@@ -26,6 +31,7 @@ import {
   type Atom,
 } from "./domain.ts";
 import { demoChart } from "./demo.ts";
+import { drawShareCard } from "./share-card.ts";
 import { accountClient, accountHeaders, readTrial, storeTrial } from "./cloud-client.ts";
 const $ = <T extends HTMLElement = HTMLElement>(s: string) =>
   document.querySelector<T>(s)!;
@@ -224,10 +230,10 @@ function accountNotice() {
   if (!cloud) return "";
   if (guest()) {
     if (!cloud.publishableKey) return `<div class="membership-card">
-      <p><strong>公開試用</strong>。可生成一張完整曼陀羅表；關閉分頁後不會保留。會員登入尚未開放。</p>
+      <p><strong>公開試用</strong>。可生成一張完整曼陀羅表，保存在這台裝置的瀏覽器。會員登入尚未開放。</p>
     </div>`;
     return `<div class="membership-card">
-      <p>訪客可試用一份完整目標，關閉分頁後不會保留。</p>
+      <p>訪客可試用一份完整目標，先保存在這台裝置的瀏覽器。註冊後可同步到雲端，換裝置也能接著做。</p>
       <button type="button" data-action="signUp">免費註冊 · 保存目標</button>
     </div>`;
   }
@@ -242,7 +248,7 @@ function accountNotice() {
 function showLimit(code: string, message?: string) {
   if (code === "TRIAL_LIMIT") {
     if (cloud && !cloud.publishableKey) {
-      show(modal("公開試用", `<p>${escape(message || "每位訪客可試用一個目標。關閉分頁前，可以繼續編輯這張表。")}</p>`));
+      show(modal("公開試用", `<p>${escape(message || "每位訪客可試用一個目標。這張表保存在這台裝置的瀏覽器，可以繼續編輯。")}</p>`));
       return;
     }
     show(modal("註冊後繼續你的願望", "<p>訪客可試用一個目標。註冊後可建立三個目標，並在其他裝置接著做。</p>",
@@ -474,6 +480,29 @@ function todayPanel(c: Chart) {
     ${body}
   </section>`;
 }
+function reviewPanel(c: Chart) {
+  const r = weeklyReview(c, localDate());
+  if (!r.expandedPillars) return "";
+  const stuck = r.stuck.length
+    ? `<ul class="review-list" role="list">${r.stuck
+        .slice(0, 3)
+        .map(
+          (p) => `<li class="review-item">
+        <div>
+          <small>支柱 0${p.pillar + 1} · ${STUCK_DAYS} 天沒有打卡</small>
+          <strong>${escape(p.title)}</strong>
+          <span>卡在：${escape(p.open.join("、"))}</span>
+        </div>
+        <button type="button" data-action="reviewPillar" data-index="${p.pillar}">換成更小的行動 ↗</button>
+      </li>`,
+        )
+        .join("")}</ul>${r.stuck.length > 3 ? `<p class="note">另有 ${r.stuck.length - 3} 個支柱也很久沒進度，先從上面這幾個開始。</p>` : ""}`
+    : "";
+  return `<section class="review-panel" aria-labelledby="reviewTitle">
+    <div class="today-heading"><h2 id="reviewTitle">每週回顧</h2><span>近 7 天打卡 ${r.checkins} 次 · 有進度的支柱 ${r.activePillars}/${r.expandedPillars}</span></div>
+    ${stuck || '<p class="note">沒有卡住的支柱。保持這個節奏就好。</p>'}
+  </section>`;
+}
 function loadSummary(c: Chart) {
   const load = phaseOneLoad(c);
   if (!load) return "";
@@ -568,7 +597,7 @@ function renderChart() {
       .join("") || "<span>尚未設定定位資訊，可隨時編輯目標補充。</span>"
   }</div></div><div class="chart-progress"><div>支柱展開 ${p.expanded}/8　·　行動檢核 ${p.done}/64</div><div class="progress-track"><i style="width:${p.done / 64 * 100}%"></i></div></div></div>
     ${c.stale.length ? '<div class="stale-warning">上層目標或支柱已修改，部分行動需要重新檢查。舊內容仍保留，確認適用或重新生成後即可更新。</div>' : ""}
-    ${selected === null && !wholeBoard ? todayPanel(c) : ""}
+    ${selected === null && !wholeBoard ? todayPanel(c) + reviewPanel(c) : ""}
     <div class="chart-layout">
       <section>${selected !== null ? '<div id="branchArea"></div>' : wholeBoard ? renderWholeBoard(c) : overviewGrid(c, p.branches)}</section>
       <aside class="chart-aside">
@@ -576,6 +605,7 @@ function renderChart() {
         ${loadSummary(c)}
         <div class="chart-aside-actions">
           <button data-action="export">匯出曼陀羅表 ↗</button>
+          <button data-action="shareCard" ${p.expanded ? "" : "disabled"}>分享進度卡 ↗</button>
           <button data-action="worlds" ${p.expanded < 8 || c.stale.length ? "disabled" : ""}>前往灯火の八咫 ↗</button>
         </div>
         ${guest() ? accountNotice() : ""}
@@ -996,7 +1026,7 @@ async function finishGeneration(payload: unknown) {
       dialog.close();
       openChart(saved.id);
       toast(guest()
-        ? cloud?.publishableKey ? "已生成完整試用目標。註冊後可以保存。" : "已生成完整試用目標。關閉分頁後不會保留。"
+        ? cloud?.publishableKey ? "已生成完整試用目標，已存在這台裝置。註冊後可同步到雲端。" : "已生成完整試用目標，已存在這台裝置的瀏覽器。"
         : "已儲存八個支柱與六十四項行動。");
     } else {
       if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
@@ -1500,6 +1530,48 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
     return;
   }
+  if (action === "reviewPillar") {
+    const index = Number(button.dataset.index);
+    const item = weeklyReview(current!, localDate()).stuck.find((p) => p.pillar === index);
+    if (!item) return;
+    selected = index;
+    actionIndex = null;
+    pillarDetailOpen = true;
+    renderChart();
+    openPrompt("expand");
+    if (pending?.input.operation === "expand" && pending.input.index === index && !pending.input.note) {
+      pending.input.note = reviewNote(item);
+      renderPrompt();
+    }
+    return;
+  }
+  if (action === "shareCard") {
+    button.setAttribute("disabled", "");
+    try {
+      const blob = await drawShareCard(shareSummary(current!, localDate()));
+      const file = new File([blob], "我的願望進度.png", { type: "image/png" });
+      if (navigator.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: "我的願望進度" });
+        } catch (e) {
+          if ((e as Error).name !== "AbortError") throw e;
+        }
+      } else {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = file.name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        toast("已下載進度卡，可以貼到社群或傳給朋友。");
+      }
+    } catch (e) {
+      toast((e as Error).message || "無法產生分享卡。");
+    } finally {
+      button.removeAttribute("disabled");
+    }
+    return;
+  }
   if (action === "trialPrint") {
     window.print();
     return;
@@ -1666,7 +1738,7 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     const today = localDate();
     const next = isHabit(atom)
       ? setCheckin(current!, key, today, true)
-      : { ...structuredClone(current!), doneActions: { ...current!.doneActions, [key]: true } };
+      : setDone(current!, key, today, true);
     try {
       await saveChart(next);
       renderChart();
@@ -1687,7 +1759,7 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     if (isHabit(atom)) {
       const today = localDate();
       c = setCheckin(c, key, today, !checkedInToday(c, key, today));
-    } else c.doneActions[key] = !c.doneActions[key];
+    } else c = setDone(c, key, localDate(), !c.doneActions[key]);
     try {
       await saveChart(c);
       const restoreFocus = wasFocused && button.isConnected &&

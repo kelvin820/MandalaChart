@@ -452,3 +452,113 @@ export function todayActions(c: Chart, today: string, limit = 3): TodayItem[] {
     if (picked.length < limit && !picked.includes(item)) picked.push(item);
   return picked;
 }
+/**
+ * Marks a one-time action done (or not). The completion date is kept in
+ * `checkins` so reviews can tell recent progress from old progress.
+ */
+export function setDone(chart: Chart, key: string, today: string, done: boolean): Chart {
+  const c = structuredClone(chart);
+  if (done) {
+    c.doneActions[key] = true;
+    if (!c.checkins[key]?.length) c.checkins[key] = [today];
+  } else {
+    delete c.doneActions[key];
+    delete c.checkins[key];
+  }
+  return c;
+}
+/** Days in which nothing happened before a pillar counts as stuck. */
+export const STUCK_DAYS = 14;
+export type PillarReview = { pillar: number; title: string; open: string[] };
+export type WeeklyReview = {
+  checkins: number;
+  activePillars: number;
+  expandedPillars: number;
+  stuck: PillarReview[];
+};
+function pillarKeys(c: Chart, p: number) {
+  return (c.expansions[p] ?? []).map((_, a) => `${p}:${a}`);
+}
+function datesWithin(c: Chart, keys: string[], today: string, days: number) {
+  let n = 0;
+  for (const key of keys)
+    for (const d of c.checkins[key] ?? []) {
+      const ago = daysBetween(d, today);
+      if (ago >= 0 && ago < days) n++;
+    }
+  return n;
+}
+/**
+ * The last week at a glance. A pillar is stuck when it still has open
+ * actions but no check-in for STUCK_DAYS; charts younger than a week are
+ * never flagged.
+ */
+export function weeklyReview(c: Chart, today: string): WeeklyReview {
+  const age = daysBetween(localDate(new Date(c.createdAt)), today);
+  const review: WeeklyReview = { checkins: 0, activePillars: 0, expandedPillars: 0, stuck: [] };
+  for (const [p, list] of Object.entries(c.expansions)) {
+    const pillar = +p;
+    if (!list.length) continue;
+    review.expandedPillars++;
+    const keys = pillarKeys(c, pillar);
+    const week = datesWithin(c, keys, today, 7);
+    review.checkins += week;
+    if (week) review.activePillars++;
+    const due = list
+      .map((atom, a) => ({ atom, key: keys[a] }))
+      .filter(({ atom, key }) => isDue(c, key, atom, today));
+    if (!due.length || age < 7 || datesWithin(c, keys, today, STUCK_DAYS)) continue;
+    const phase = Math.min(...due.map(({ atom }) => atom.phase ?? 1));
+    review.stuck.push({
+      pillar,
+      title: c.subGoals[pillar]?.title ?? "",
+      open: due.filter(({ atom }) => (atom.phase ?? 1) === phase).map(({ atom }) => atom.title).slice(0, 3),
+    });
+  }
+  return review;
+}
+/** A note for re-planning a stuck pillar, passed to the model as user context. */
+export function reviewNote(r: PillarReview) {
+  return `每週回顧：這個支柱已經 ${STUCK_DAYS} 天沒有打卡，卡住的行動有：${r.open.join("、")}。請改成更小、更容易今天就開始的行動，保留仍然有用的部分，並維持每週時間預算。`.slice(0, 1000);
+}
+export type ShareSummary = {
+  goal: string;
+  date: string;
+  done: number;
+  total: number;
+  week: number;
+  streak: number;
+  pillars: { title: string; done: number; total: number }[];
+};
+/** Consecutive days, ending today or yesterday, with at least one check-in. */
+export function checkinStreak(c: Chart, today: string) {
+  const days = new Set(Object.values(c.checkins).flat());
+  let cursor = days.has(today) ? today : shiftDate(today, -1);
+  let n = 0;
+  while (days.has(cursor)) {
+    n++;
+    cursor = shiftDate(cursor, -1);
+  }
+  return n;
+}
+function shiftDate(date: string, by: number) {
+  const d = new Date(date + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + by);
+  return d.toISOString().slice(0, 10);
+}
+/** What the progress share card shows. Holds no personal details beyond the chart itself. */
+export function shareSummary(c: Chart, today: string): ShareSummary {
+  const pillars = c.subGoals.map((g, p) => {
+    const keys = pillarKeys(c, p);
+    return { title: g.title, done: keys.filter((k) => c.doneActions[k]).length, total: keys.length };
+  });
+  return {
+    goal: c.goal,
+    date: today,
+    done: pillars.reduce((s, p) => s + p.done, 0),
+    total: pillars.reduce((s, p) => s + p.total, 0),
+    week: datesWithin(c, Object.keys(c.checkins), today, 7),
+    streak: checkinStreak(c, today),
+    pillars,
+  };
+}

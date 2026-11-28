@@ -24,13 +24,20 @@ import {
   BranchOrderError,
   fullPlanOutput,
   setCheckin,
+  localDate,
   recentCheckins,
   checkedInToday,
   isDue,
   isHabit,
   todayActions,
   validProgress,
+  setDone,
+  weeklyReview,
+  reviewNote,
+  shareSummary,
+  checkinStreak,
 } from "../src/domain.ts";
+import { readTrial, storeTrial } from "../src/cloud-client.ts";
 function req(path: string, method = "GET", body?: unknown, origin?: string) {
   return new Request("https://test.example" + path, {
     method,
@@ -565,4 +572,71 @@ test("清除分支或整張重生時一併清掉打卡紀錄；無效鍵會被�
   const orphan = { ...c, expansions: { ...c.expansions } };
   delete orphan.expansions[2];
   assert.equal(validProgress(orphan).checkins["2:0"], undefined);
+});
+test("一次性行動完成時記下日期，取消時一併清除", () => {
+  const done = setDone(demoChart(), "0:1", "2026-11-20", true);
+  assert.equal(done.doneActions["0:1"], true);
+  assert.deepEqual(done.checkins["0:1"], ["2026-11-20"]);
+  // Marking it again keeps the original completion date.
+  assert.deepEqual(setDone(done, "0:1", "2026-11-28", true).checkins["0:1"], ["2026-11-20"]);
+  const undone = setDone(done, "0:1", "2026-11-28", false);
+  assert.equal(undone.doneActions["0:1"], undefined);
+  assert.equal(undone.checkins["0:1"], undefined);
+});
+test("每週回顧：兩週沒打卡的支柱列為卡住，新表不提醒", () => {
+  const today = "2026-11-28";
+  const c = { ...demoChart(), createdAt: "2026-11-01T00:00:00.000Z" };
+  // Fresh charts are never flagged.
+  assert.equal(weeklyReview({ ...c, createdAt: new Date().toISOString() }, localDate()).stuck.length, 0);
+  let active = setCheckin(c, "0:0", "2026-11-27", true);
+  active = setDone(active, "1:1", "2026-11-20", true);
+  const r = weeklyReview(active, today);
+  assert.equal(r.expandedPillars, 8);
+  assert.equal(r.checkins, 1, "only last-7-day check-ins count toward the week");
+  assert.equal(r.activePillars, 1);
+  // Pillar 1 had progress 8 days ago: inside the 14-day window, so not stuck.
+  assert.deepEqual(r.stuck.map((p) => p.pillar), [2, 3, 4, 5, 6, 7]);
+  assert.ok(r.stuck[0].open.length > 0 && r.stuck[0].open.length <= 3);
+  const note = reviewNote(r.stuck[0]);
+  assert.match(note, /14 天沒有打卡/);
+  assert.ok(note.includes(r.stuck[0].open[0]));
+});
+test("分享卡摘要：完成數、近 7 天打卡與連續天數", () => {
+  let c = demoChart();
+  for (const d of ["2026-11-26", "2026-11-27", "2026-11-28"]) c = setCheckin(c, "0:0", d, true);
+  c = setDone(c, "1:1", "2026-11-28", true);
+  const s = shareSummary(c, "2026-11-28");
+  assert.equal(s.done, 2);
+  assert.equal(s.total, 64);
+  assert.equal(s.week, 4);
+  assert.equal(s.streak, 3);
+  assert.equal(s.pillars.length, 8);
+  // A streak that ended yesterday still counts until today is over.
+  assert.equal(checkinStreak(c, "2026-11-29"), 3);
+  assert.equal(checkinStreak(c, "2026-11-30"), 0);
+});
+test("訪客表格存在瀏覽器本機，並搬移舊的分頁暫存", () => {
+  const memory = () => {
+    const m = new Map<string, string>();
+    return {
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => void m.set(k, String(v)),
+      removeItem: (k: string) => void m.delete(k),
+    };
+  };
+  const g = globalThis as any;
+  const saved = [g.localStorage, g.sessionStorage];
+  try {
+    g.localStorage = memory();
+    g.sessionStorage = memory();
+    const c = demoChart();
+    g.sessionStorage.setItem("mandala-tab-trial", JSON.stringify(c));
+    assert.equal(readTrial()?.id, c.id);
+    assert.equal(g.sessionStorage.getItem("mandala-tab-trial"), null, "legacy copy moved");
+    assert.ok(g.localStorage.getItem("mandala-guest-chart"));
+    storeTrial(null);
+    assert.equal(readTrial(), null);
+  } finally {
+    [g.localStorage, g.sessionStorage] = saved;
+  }
 });

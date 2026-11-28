@@ -1275,9 +1275,9 @@ details.context .context-fields {
 }
 .creator-preview img {
   display: block;
-  width: min(220px, 100%);
+  width: min(280px, 100%);
   height: auto;
-  margin: 0 auto 16px;
+  margin: 0 auto;
 }
 .creator-preview h2 {
   font: 600 12px/1.5 var(--body-font);
@@ -2012,7 +2012,8 @@ dialog::backdrop {
 }
 
 /* Phase 3: today panel and check-ins */
-.today-panel {
+.today-panel,
+.review-panel {
   margin: 0 0 18px;
   border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border));
   border-radius: 14px;
@@ -2036,14 +2037,16 @@ dialog::backdrop {
   font: 12px monospace;
   color: var(--dim);
 }
-.today-list {
+.today-list,
+.review-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
   gap: 8px;
 }
-.today-item {
+.today-item,
+.review-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2052,21 +2055,38 @@ dialog::backdrop {
   border-radius: 10px;
   background: var(--surface-raised);
 }
-.today-item div {
+.today-item div,
+.review-item div {
   display: grid;
   gap: 2px;
   min-width: 0;
 }
-.today-item small {
+.today-item small,
+.review-item small {
   font-size: 11px;
   color: var(--dim);
 }
-.today-item strong {
+.today-item strong,
+.review-item strong {
   font-size: 15px;
   color: var(--ink);
 }
-.today-item button {
+.today-item button,
+.review-item button {
   flex: none;
+}
+.review-panel {
+  border-color: var(--border);
+}
+.review-panel .note {
+  margin: 0;
+}
+.review-list + .note {
+  margin-top: 8px;
+}
+.review-item span {
+  font-size: 12px;
+  color: var(--dim);
 }
 .checkin-history {
   margin: 10px 0 0;
@@ -2074,7 +2094,8 @@ dialog::backdrop {
   color: var(--dim);
 }
 @media (max-width: 560px) {
-  .today-item {
+  .today-item,
+  .review-item {
     flex-direction: column;
     align-items: stretch;
   }
