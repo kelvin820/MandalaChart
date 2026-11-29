@@ -68,7 +68,7 @@ export async function drawShareCard(s: ShareSummary): Promise<Blob> {
   let y = 160 + goal.length * 78 + 36;
 
   const stats: [string, string][] = [
-    [`${s.done}/${s.total || 64}`, "行動完成"],
+    [`${s.percent}%`, "整體進度"],
     [String(s.week), "近 7 天打卡"],
     [`${s.streak} 天`, "連續打卡"],
   ];
@@ -92,7 +92,7 @@ export async function drawShareCard(s: ShareSummary): Promise<Blob> {
     ctx.fillText(`0${i + 1}  ${wrap(ctx, p.title, 520, 1)[0] ?? ""}`, pad, top);
     ctx.fillStyle = dim;
     ctx.textAlign = "right";
-    ctx.fillText(p.total ? `${p.done}/${p.total}` : "未展開", W - pad, top);
+    ctx.fillText(p.total ? `${p.percent}%` : "未展開", W - pad, top);
     ctx.textAlign = "left";
     const barY = top + 44,
       barW = W - pad * 2;
@@ -100,10 +100,10 @@ export async function drawShareCard(s: ShareSummary): Promise<Blob> {
     ctx.beginPath();
     ctx.roundRect(pad, barY, barW, 12, 6);
     ctx.fill();
-    if (p.total && p.done) {
+    if (p.total && p.percent) {
       ctx.fillStyle = gold;
       ctx.beginPath();
-      ctx.roundRect(pad, barY, Math.max(12, (barW * p.done) / p.total), 12, 6);
+      ctx.roundRect(pad, barY, Math.max(12, (barW * p.percent) / 100), 12, 6);
       ctx.fill();
     }
   });
@@ -152,7 +152,7 @@ export async function drawOgCard(s: ShareSummary): Promise<Blob> {
   goal.forEach((line, i) => ctx.fillText(line, pad, 140 + i * 66));
 
   const stats: [string, string][] = [
-    [`${s.done}/${s.total || 64}`, "行動完成"],
+    [`${s.percent}%`, "整體進度"],
     [String(s.week), "近 7 天打卡"],
     [`${s.streak} 天`, "連續打卡"],
   ];
@@ -176,16 +176,16 @@ export async function drawOgCard(s: ShareSummary): Promise<Blob> {
     ctx.fillText(wrap(ctx, `0${i + 1}  ${p.title}`, barW - 70, 1)[0] ?? "", x0, top);
     ctx.fillStyle = dim;
     ctx.textAlign = "right";
-    ctx.fillText(p.total ? `${p.done}/${p.total}` : "—", w - pad, top);
+    ctx.fillText(p.total ? `${p.percent}%` : "—", w - pad, top);
     ctx.textAlign = "left";
     ctx.fillStyle = "#2b2838";
     ctx.beginPath();
     ctx.roundRect(x0, top + 32, barW, 8, 4);
     ctx.fill();
-    if (p.total && p.done) {
+    if (p.total && p.percent) {
       ctx.fillStyle = gold;
       ctx.beginPath();
-      ctx.roundRect(x0, top + 32, Math.max(8, (barW * p.done) / p.total), 8, 4);
+      ctx.roundRect(x0, top + 32, Math.max(8, (barW * p.percent) / 100), 8, 4);
       ctx.fill();
     }
   });

@@ -5,6 +5,8 @@ export const contextSchema = z.object({
   constraints: z.string().trim().max(500).default(""),
   // Hours per week the user can spend on the whole goal; drives the load budget.
   weeklyHours: z.number().min(0).max(168).optional(),
+  // The calendar date the goal should be reached by (YYYY-MM-DD); sets each habit's target count.
+  targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 export const pillarSchema = z.object({
   title: z.string().trim().min(1).max(60),
@@ -113,6 +115,16 @@ export function planExpansions(plan: z.infer<typeof fullPlanOutput>) {
   return Object.fromEntries(plan.branches.map(({ actions }, i) => [i, markFirstStep(actions)]));
 }
 const indexKey = z.string().regex(/^[0-7]$/);
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** Check-ins kept per action: about three years of a daily habit. */
+export const MAX_CHECKINS = 1200;
+const retiredSchema = z.object({
+  pillar: z.number().int().min(0).max(7),
+  title: z.string().max(80),
+  frequency: z.enum(frequencies).optional(),
+  dates: z.array(isoDate).max(MAX_CHECKINS),
+  retiredAt: isoDate,
+});
 /** 22 base64url characters: 128 random bits. */
 export const shareTokenPattern = /^[A-Za-z0-9_-]{22}$/;
 export const chartSchema = z.object({
@@ -130,9 +142,11 @@ export const chartSchema = z.object({
   checkins: z
     .record(
       z.string().regex(/^[0-7]:[0-7]$/),
-      z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(400),
+      z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(MAX_CHECKINS),
     )
     .default({}),
+  // Check-in history of actions replaced by re-planning, so accumulated effort is never lost.
+  retired: z.array(retiredSchema).max(512).default([]),
   stale: z.array(z.number().int().min(0).max(7)).default([]),
   // Public share link. Only the server sets this; saves from the client keep the stored value.
   share: z
@@ -216,6 +230,7 @@ kind=capability 表示可展示的微小能力，detail 提供本週可開始的
 export function contextBlock(c: Context) {
   return [
     c.deadline && `期限：${c.deadline}`,
+    c.targetDate && `目標日期：${c.targetDate}`,
     c.currentState && `目前起點：${c.currentState}`,
     c.constraints && `限制條件：${c.constraints}`,
     c.weeklyHours !== undefined && `每週可投入時間：約 ${c.weeklyHours} 小時`,
@@ -327,7 +342,18 @@ export function orderBranches<T extends { pillar: string }>(branches: T[], title
 export function finishActions<T extends Atom>(actions: T[], weeklyHours?: number): T[] {
   return fitPhaseOne(markFirstStep(actions), pillarBudget(weeklyHours));
 }
+/** Moves the check-in history of a pillar's actions into `retired` before they are replaced. */
+function retireBranch(c: Chart, i: number) {
+  const today = localDate();
+  (c.expansions[String(i)] ?? []).forEach((a, j) => {
+    const dates = c.checkins?.[`${i}:${j}`] ?? [];
+    if (dates.length)
+      c.retired.push({ pillar: i, title: a.title, frequency: a.frequency, dates: [...dates], retiredAt: today });
+  });
+  c.retired = c.retired.slice(-512);
+}
 export function clearBranch(c: Chart, i: number) {
+  retireBranch(c, i);
   delete c.expansions[String(i)];
   for (const k of Object.keys(c.doneActions))
     if (k.startsWith(i + ":")) delete c.doneActions[k];
@@ -347,6 +373,7 @@ export function applyCandidate(
   if (op === "all") {
     const plan = full ? fullPlanOutput.parse(raw) : undefined;
     c.subGoals = plan?.subGoals ?? pillarsOutput.parse(raw).subGoals;
+    for (let i = 0; i < 8; i++) retireBranch(c, i);
     c.expansions = plan ? planExpansions(plan) : {};
     c.doneActions = {};
     c.checkins = {};
@@ -412,20 +439,16 @@ export function isDue(c: Chart, key: string, a: Atom, today: string) {
   if (!isHabit(a)) return !c.doneActions[key];
   return recentCheckins(c, key, today, periodDays[a.frequency]) === 0;
 }
-/** Records (or, with undo, removes) today's check-in. The first check-in also marks the action as started. */
+/** Records (or, with undo, removes) today's check-in. Habits complete by reaching their target count, not by one check-in. */
 export function setCheckin(chart: Chart, key: string, today: string, done: boolean): Chart {
   const c = structuredClone(chart);
   const dates = new Set(c.checkins[key] ?? []);
   if (done) dates.add(today);
   else dates.delete(today);
-  const sorted = [...dates].sort().slice(-400);
-  if (sorted.length) {
-    c.checkins[key] = sorted;
-    c.doneActions[key] = true;
-  } else {
-    delete c.checkins[key];
-    delete c.doneActions[key];
-  }
+  const sorted = [...dates].sort().slice(-MAX_CHECKINS);
+  if (sorted.length) c.checkins[key] = sorted;
+  else delete c.checkins[key];
+  delete c.doneActions[key];
   return c;
 }
 export type TodayItem = { pillar: number; action: number; key: string; atom: Atom };
@@ -535,11 +558,13 @@ export function reviewNote(r: PillarReview) {
 export type ShareSummary = {
   goal: string;
   date: string;
+  /** Overall progress toward the goal, 0–100. */
+  percent: number;
   done: number;
   total: number;
   week: number;
   streak: number;
-  pillars: { title: string; done: number; total: number }[];
+  pillars: { title: string; done: number; total: number; percent: number }[];
 };
 /** Consecutive days, ending today or yesterday, with at least one check-in. */
 export function checkinStreak(c: Chart, today: string) {
@@ -561,11 +586,18 @@ function shiftDate(date: string, by: number) {
 export function shareSummary(c: Chart, today: string): ShareSummary {
   const pillars = c.subGoals.map((g, p) => {
     const keys = pillarKeys(c, p);
-    return { title: g.title, done: keys.filter((k) => c.doneActions[k]).length, total: keys.length };
+    const list = c.expansions[p] ?? [];
+    return {
+      title: g.title,
+      done: keys.filter((k, a) => isComplete(c, k, list[a])).length,
+      total: keys.length,
+      percent: pillarProgress(c, p).percent,
+    };
   });
   return {
     goal: c.goal,
     date: today,
+    percent: goalProgress(c).percent,
     done: pillars.reduce((s, p) => s + p.done, 0),
     total: pillars.reduce((s, p) => s + p.total, 0),
     week: datesWithin(c, Object.keys(c.checkins), today, 7),
@@ -590,13 +622,9 @@ export function setActive(chart: Chart, key: string, a: Atom, today: string, act
     const ago = daysBetween(d, today);
     return ago < 0 || ago >= periodDays[a.frequency];
   });
-  if (keep.length) {
-    c.checkins[key] = keep;
-    c.doneActions[key] = true;
-  } else {
-    delete c.checkins[key];
-    delete c.doneActions[key];
-  }
+  if (keep.length) c.checkins[key] = keep;
+  else delete c.checkins[key];
+  delete c.doneActions[key];
   return c;
 }
 /** The phase the user is working in: the earliest phase with something left to do. */
@@ -670,4 +698,118 @@ export function habitCalendar(c: Chart, today: string, now = new Date()) {
     "END:VCALENDAR",
   ];
   return { count: events.length, text: lines.map(icsFold).join("\r\n") + "\r\n" };
+}
+
+// ---- Accumulation: target counts and progress toward the goal ----
+
+const cnDigits: Record<string, number> = { 一: 1, 二: 2, 兩: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+/** Parses 1–99 written as digits or Chinese numerals (三、十二、二十). */
+function number(text: string) {
+  if (/^\d+$/.test(text)) return Number(text);
+  if (!text.includes("十")) return cnDigits[text];
+  const [tens, ones] = text.split("十");
+  return (tens ? cnDigits[tens] ?? NaN : 1) * 10 + (ones ? cnDigits[ones] ?? NaN : 0);
+}
+/**
+ * Reads a free-text deadline ("半年內", "3 個月", "十二週", "2027 年 6 月前")
+ * as a date after `start`. Returns undefined when it cannot tell.
+ */
+export function parseDeadline(text: string, start: string): string | undefined {
+  const t = text.replace(/\s+/g, "");
+  const n = "(\\d{1,3}|[一二兩两三四五六七八九十]{1,3})";
+  const date = t.match(/(\d{4})[年/.-](\d{1,2})(?:[月/.-](\d{1,2}))?/);
+  let end: string | undefined;
+  if (date) {
+    const pad = (v: number) => String(v).padStart(2, "0");
+    end = `${date[1]}-${pad(+date[2])}-${pad(date[3] ? +date[3] : 1)}`;
+    if (Number.isNaN(Date.parse(end + "T00:00:00Z"))) end = undefined;
+  } else {
+    const unit = (re: string, days: number) => {
+      const m = t.match(new RegExp(re));
+      const k = m ? number(m[1]) : undefined;
+      return k && Number.isFinite(k) ? k * days : undefined;
+    };
+    const days = /半年/.test(t)
+      ? 182
+      : (unit(`${n}(?:個|个)?年`, 365) ??
+        unit(`${n}(?:個|个)月`, 30) ??
+        unit(`${n}(?:週|周|個星期|个星期|星期)`, 7) ??
+        unit(`${n}(?:天|日)`, 1));
+    if (days) end = shiftDate(start, days);
+  }
+  return end && daysBetween(start, end) > 0 ? end : undefined;
+}
+type Span = Pick<Chart, "createdAt" | "deadline" | "targetDate">;
+/** The goal's time span: from the chart's creation to its target date (default 90 days). */
+export function goalSpan(c: Span) {
+  const start = localDate(new Date(c.createdAt));
+  const end = c.targetDate ?? parseDeadline(c.deadline, start) ?? shiftDate(start, 90);
+  return { start, end, days: Math.max(7, daysBetween(start, end)), estimated: !c.targetDate };
+}
+/** Days in a phase: phase 1 is the first month, the rest is split between the middle and late phases. */
+export function phaseDays(c: Span, phase: number) {
+  const { days } = goalSpan(c);
+  const first = days >= 60 ? 30 : Math.round(days / 3);
+  const middle = Math.round((days - first) / 2);
+  return Math.max(1, [first, middle, days - first - middle][Math.min(3, Math.max(1, phase)) - 1]);
+}
+/** How many check-ins a habit needs within its phase to count as complete. */
+export function habitTarget(c: Span, a: Atom) {
+  if (!isHabit(a)) return 1;
+  const days = phaseDays(c, a.phase ?? 1);
+  return a.frequency === "daily" ? days : Math.max(1, Math.round(days / periodDays[a.frequency]));
+}
+export type ActionProgress = { count: number; target: number; ratio: number; complete: boolean };
+/** Accumulated progress of one action: check-ins against the target, or done for one-time tasks. */
+export function actionProgress(c: Chart, key: string, a: Atom): ActionProgress {
+  if (!isHabit(a)) {
+    const done = !!c.doneActions[key];
+    return { count: done ? 1 : 0, target: 1, ratio: done ? 1 : 0, complete: done };
+  }
+  const count = c.checkins[key]?.length ?? 0;
+  const target = habitTarget(c, a);
+  return { count, target, ratio: Math.min(1, count / target), complete: count >= target };
+}
+export function isComplete(c: Chart, key: string, a: Atom | undefined) {
+  return !!a && actionProgress(c, key, a).complete;
+}
+/** One pillar's accumulated progress, 0–100, over its eight actions. */
+export function pillarProgress(c: Chart, p: number) {
+  const list = c.expansions[p] ?? [];
+  const parts = list.map((a, j) => actionProgress(c, `${p}:${j}`, a));
+  return {
+    percent: Math.round((parts.reduce((s, x) => s + x.ratio, 0) / 8) * 100),
+    complete: parts.filter((x) => x.complete).length,
+    total: list.length,
+  };
+}
+/**
+ * Progress toward the whole goal: every action's progress, capped at 100%,
+ * averaged over all 64. Also counts every check-in ever made, including
+ * those of actions replaced by re-planning.
+ */
+export function goalProgress(c: Chart) {
+  const pillars = c.subGoals.map((_, p) => pillarProgress(c, p));
+  const checkins =
+    Object.values(c.checkins).reduce((s, d) => s + d.length, 0) +
+    c.retired.reduce((s, r) => s + r.dates.length, 0);
+  return {
+    percent: Math.round(pillars.reduce((s, p) => s + p.percent, 0) / 8),
+    complete: pillars.reduce((s, p) => s + p.complete, 0),
+    pillars,
+    checkins,
+  };
+}
+/** This period's rhythm: how many actions of the current phase are done for their current day, week, or month. */
+export function periodRhythm(c: Chart, today: string) {
+  const phase = currentPhase(c, today);
+  let done = 0,
+    total = 0;
+  for (const [p, list] of Object.entries(c.expansions))
+    list.forEach((a, j) => {
+      if ((a.phase ?? 1) !== phase) return;
+      total++;
+      if (isActive(c, `${p}:${j}`, a, today)) done++;
+    });
+  return { phase, done, total };
 }

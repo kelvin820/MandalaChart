@@ -71,12 +71,12 @@ export function sharePage(chart: Chart, origin: string, now = new Date()) {
   const token = chart.share!.token;
   const s = shareSummary(chart, taipeiDate(now));
   const url = `${origin}/s/${token}`;
-  const description = `已完成 ${s.done}/${s.total || 64} 項行動 · 近 7 天打卡 ${s.week} 次${s.streak ? ` · 連續 ${s.streak} 天` : ""}`;
+  const description = `整體進度 ${s.percent}% · 近 7 天打卡 ${s.week} 次${s.streak ? ` · 連續 ${s.streak} 天` : ""}`;
   const image = chart.share!.card ? `${url}/card.jpg?v=${Date.parse(chart.share!.card)}` : "";
   const pillars = s.pillars
     .map((p, i) => {
-      const width = p.total ? Math.round((p.done / p.total) * 100) : 0;
-      return `<li><div class="share-pillar"><span>0${i + 1}</span><strong>${escapeHtml(p.title)}</strong><em>${p.total ? `${p.done}/${p.total}` : "未展開"}</em></div><div class="share-bar"><i style="width:${width}%"></i></div></li>`;
+      const width = p.percent;
+      return `<li><div class="share-pillar"><span>0${i + 1}</span><strong>${escapeHtml(p.title)}</strong><em>${p.total ? `${p.percent}%` : "未展開"}</em></div><div class="share-bar"><i style="width:${width}%"></i></div></li>`;
     })
     .join("");
   return html(`<!doctype html>
@@ -108,7 +108,7 @@ ${image ? `<meta property="og:image" content="${escapeHtml(image)}">
   <p class="share-eyebrow">我的願望進度 · ${s.date}</p>
   <h1>${escapeHtml(s.goal)}</h1>
   <dl class="share-stats">
-    <div><dt>行動完成</dt><dd>${s.done}<small>/${s.total || 64}</small></dd></div>
+    <div><dt>整體進度</dt><dd>${s.percent}<small>%</small></dd></div>
     <div><dt>近 7 天打卡</dt><dd>${s.week}</dd></div>
     <div><dt>連續打卡</dt><dd>${s.streak}<small> 天</small></dd></div>
   </dl>

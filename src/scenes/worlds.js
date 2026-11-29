@@ -1,6 +1,15 @@
 import { mountStage } from "./stage.js";
 import { workshops, woods } from "./timber-islands.js";
-import { chartSchema, isActive, isHabit, localDate, setActive } from "../domain.ts";
+import {
+  actionProgress,
+  chartSchema,
+  goalProgress,
+  isActive,
+  isHabit,
+  localDate,
+  periodRhythm,
+  setActive,
+} from "../domain.ts";
 import { makePostcard } from "./postcard.js";
 import { accountHeaders, initWorldAccount, readTrial, storeTrial } from "../cloud-client.ts";
 
@@ -304,7 +313,7 @@ function choose(index, focus = false) {
       if (habit) {
         const hint = document.createElement("small");
         hint.className = "habit-hint";
-        hint.textContent = { daily: "每天打卡", weekly: "每週打卡", monthly: "每月打卡" }[habit];
+        hint.textContent = habitHint(index, i);
         label.append(hint);
       }
       item.append(label);
@@ -317,6 +326,16 @@ function choose(index, focus = false) {
   updateLabels();
 }
 
+const habitLabels = { daily: "每天打卡", weekly: "每週打卡", monthly: "每月打卡" };
+/** "每天打卡 · 累積 9/30 次" — the period plus how far the habit has come. */
+function habitHint(pillar, action) {
+  const habit = data.pillars[pillar].habits?.[action];
+  const atom = chart?.expansions[pillar]?.[action];
+  if (!habit) return "";
+  if (!atom) return habitLabels[habit];
+  const { count, target, complete } = actionProgress(chart, pillar + ":" + action, atom);
+  return `${habitLabels[habit]} · ${complete ? "已達成" : "累積"} ${count}/${target} 次`;
+}
 function updateProgress() {
   const counts = data.pillars.map((pillar, i) => {
     const count = pillar.checked.filter(Boolean).length;
@@ -330,8 +349,31 @@ function updateProgress() {
     return count;
   });
   const done = counts.reduce((total, count) => total + count, 0);
-  $("#crystalCount").textContent = "全表完成 " + done + " / 64";
-  $("#crystalProgress").value = done;
+  const goal = chart ? goalProgress(chart) : null;
+  if (goal) {
+    const rhythm = periodRhythm(chart, localDate());
+    data.pillars.forEach((_, i) => {
+      const percent = goal.pillars[i].percent + "%";
+      for (const button of [pillarButtons[i], labels[i]]) {
+        button.classList.toggle("complete", goal.pillars[i].percent === 100);
+        button.lastElementChild.textContent = percent;
+        const description = `${data.pillars[i].name}，累積進度 ${percent}，本期已做 ${counts[i]} / 8 項`;
+        button.setAttribute("aria-label", description);
+        button.title = description;
+      }
+    });
+    $("#crystalCount").textContent = `整體進度 ${goal.percent}% · 本期 ${rhythm.done}/${rhythm.total}`;
+    $("#crystalProgress").max = 100;
+    $("#crystalProgress").value = goal.percent;
+    $("#crystalProgress").setAttribute("aria-label", "整體累積進度");
+    document.querySelectorAll("#actions .habit-hint").forEach((hint) => {
+      const index = [...$("#actions").children].indexOf(hint.closest("li"));
+      hint.textContent = habitHint(selected, index);
+    });
+  } else {
+    $("#crystalCount").textContent = "全表完成 " + done + " / 64";
+    $("#crystalProgress").value = done;
+  }
   const [place, fuel, unit] = workshops[selected];
   const amount = counts[selected];
   $("#islandWood").textContent =
@@ -341,7 +383,9 @@ function updateProgress() {
     (amount
       ? `${amount} 位工人搬運${fuel}，每人每趟 1 ${unit}`
       : "勾選行動後開始供應");
-  $("#chosen").textContent = "本支柱 " + amount + " / 8";
+  $("#chosen").textContent = goal
+    ? `本支柱累積 ${goal.pillars[selected].percent}% · 本期 ${amount} / 8`
+    : "本支柱 " + amount + " / 8";
 }
 
 async function saveChart(updated) {
@@ -521,6 +565,13 @@ $("#toggleLabels").onclick = (event) => {
 
 if (data) startWorld();
 
+/** dawn 5–9, day 9–17, dusk 17–19, night otherwise, by the viewer's clock. */
+function clockTime(hour = new Date().getHours()) {
+  if (hour >= 5 && hour < 9) return "dawn";
+  if (hour >= 9 && hour < 17) return "day";
+  if (hour >= 17 && hour < 19) return "dusk";
+  return "night";
+}
 function startWorld() {
   choose(0);
   try {
@@ -541,6 +592,7 @@ function startWorld() {
       },
       onUnavailable: unavailable,
     });
+    document.querySelector(`#daylight [data-time="${clockTime()}"]`)?.click();
   } catch (error) {
     console.warn("Mandala scene could not start", error);
   }

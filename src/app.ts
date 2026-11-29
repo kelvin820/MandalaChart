@@ -23,6 +23,11 @@ import {
   shareSummary,
   STUCK_DAYS,
   habitCalendar,
+  actionProgress,
+  goalProgress,
+  goalSpan,
+  isComplete,
+  periodRhythm,
   type Frequency,
   type Chart,
   type Context,
@@ -309,16 +314,21 @@ function contextFields(prefix: string, c: Context, local = false) {
   const hours = local
     ? ""
     : `<label class="field"><span class="label">每週可投入時間（小時）</span><input id="${prefix}Hours" type="number" inputmode="decimal" min="0" max="168" step="0.5" value="${c.weeklyHours ?? ""}" placeholder="例如：5"></label>`;
-  return `<div class="context-fields">${hours}<label class="field"><span class="label">期限${local ? "（這個支柱）" : ""}</span><input id="${prefix}Deadline" maxlength="100" value="${escape(c.deadline)}" placeholder="${local ? "留空沿用整體期限" : "例如：半年內、2027 年 6 月前"}"></label><label class="field"><span class="label">目前起點</span><textarea id="${prefix}State" maxlength="500" rows="2" placeholder="${local ? "這個能力目前做到哪裡？" : "例如：完全新手、已有基礎但停滯半年"}">${escape(c.currentState)}</textarea></label><label class="field"><span class="label">限制條件</span><textarea id="${prefix}Constraints" maxlength="500" rows="2" placeholder="${local ? "局部條件應符合整體時間與預算" : "例如：每週能投入三小時、預算有限"}">${escape(c.constraints)}</textarea></label></div>`;
+  const target = local
+    ? ""
+    : `<label class="field"><span class="label">目標日期</span><input id="${prefix}TargetDate" type="date" value="${c.targetDate ?? ""}" aria-describedby="${prefix}TargetHint"><small id="${prefix}TargetHint" class="field-hint">用來計算每個習慣要累積幾次。沒填時從期限文字推算，推不出來以 90 天計。</small></label>`;
+  return `<div class="context-fields">${hours}${target}<label class="field"><span class="label">期限${local ? "（這個支柱）" : ""}</span><input id="${prefix}Deadline" maxlength="100" value="${escape(c.deadline)}" placeholder="${local ? "留空沿用整體期限" : "例如：半年內、2027 年 6 月前"}"></label><label class="field"><span class="label">目前起點</span><textarea id="${prefix}State" maxlength="500" rows="2" placeholder="${local ? "這個能力目前做到哪裡？" : "例如：完全新手、已有基礎但停滯半年"}">${escape(c.currentState)}</textarea></label><label class="field"><span class="label">限制條件</span><textarea id="${prefix}Constraints" maxlength="500" rows="2" placeholder="${local ? "局部條件應符合整體時間與預算" : "例如：每週能投入三小時、預算有限"}">${escape(c.constraints)}</textarea></label></div>`;
 }
 function readContext(prefix: string): Context {
   const hours = document.querySelector<HTMLInputElement>(`#${prefix}Hours`)?.value.trim();
   const weeklyHours = hours ? Math.min(168, Math.max(0, Number(hours))) : NaN;
+  const targetDate = document.querySelector<HTMLInputElement>(`#${prefix}TargetDate`)?.value || undefined;
   return contextSchema.parse({
     deadline: $<HTMLInputElement>(`#${prefix}Deadline`).value,
     currentState: $<HTMLTextAreaElement>(`#${prefix}State`).value,
     constraints: $<HTMLTextAreaElement>(`#${prefix}Constraints`).value,
     ...(Number.isFinite(weeklyHours) ? { weeklyHours } : {}),
+    ...(targetDate ? { targetDate } : {}),
   });
 }
 function renderHome() {
@@ -402,18 +412,19 @@ function renderHome() {
 }
 
 function progress(c: Chart) {
-  const branches = c.subGoals.map((_, index) => {
-    const actions = c.expansions[index] ?? [];
-    return {
-      total: actions.length,
-      done: actions.filter((_, action) => c.doneActions[`${index}:${action}`]).length,
-      stale: c.stale.includes(index),
-    };
-  });
+  const goal = goalProgress(c);
+  const branches = goal.pillars.map((p, index) => ({
+    total: p.total,
+    done: p.complete,
+    percent: p.percent,
+    stale: c.stale.includes(index),
+  }));
   return {
     branches,
     expanded: branches.filter((branch) => branch.total).length,
-    done: branches.reduce((sum, branch) => sum + branch.done, 0),
+    done: goal.complete,
+    percent: goal.percent,
+    checkins: goal.checkins,
   };
 }
 
@@ -451,12 +462,12 @@ function formatHours(minutes: number) {
 /** Status line under an action cell: habits show recent check-ins, one-time tasks show done. */
 function cellStatus(c: Chart, key: string, a: Atom) {
   if (isHabit(a)) {
-    const today = localDate();
-    if (checkedInToday(c, key, today)) return "✓ 今天已打卡";
-    const recent = recentCheckins(c, key, today);
-    return recent ? `近 7 天打卡 ${recent} 次` : "檢視做法並打卡 ↗";
+    const { count, target, complete } = actionProgress(c, key, a);
+    const today = checkedInToday(c, key, localDate()) ? "今天 ✓ · " : "";
+    if (complete) return `${today}✓ 已達成 ${count}/${target} 次`;
+    return count ? `${today}累積 ${count}/${target} 次` : "檢視做法並打卡 ↗";
   }
-  return c.doneActions[key] ? "✓ 已檢核" : "檢視做法與完成標準 ↗";
+  return c.doneActions[key] ? "✓ 已完成" : "檢視做法與完成標準 ↗";
 }
 function todayPanel(c: Chart) {
   const today = localDate();
@@ -469,7 +480,7 @@ function todayPanel(c: Chart) {
         <div>
           <small>支柱 0${pillar + 1} · ${escape(c.subGoals[pillar].title)}</small>
           <strong>${atom.startHere ? "★ " : ""}${escape(atom.title)}</strong>
-          ${atomMeta(atom)}
+          ${atomMeta(atom)}${isHabit(atom) ? `<span class="today-count">累積 ${actionProgress(c, key, atom).count}/${actionProgress(c, key, atom).target} 次</span>` : ""}
         </div>
         <button type="button" class="amber" data-action="checkin" data-key="${key}">${isHabit(atom) ? "✓ 今天打卡" : "✓ 完成"}</button>
       </li>`,
@@ -519,15 +530,15 @@ function loadSummary(c: Chart) {
         : ""}
   </div>`;
 }
-function savedMetric(label: string, value: number, max: number, kind: string) {
+function savedMetric(label: string, value: number, max: number, kind: string, unit = "") {
   return `<span class="saved-metric" data-kind="${kind}">
-    <span class="saved-metric-label">${label} <b>${value} / ${max}</b></span>
+    <span class="saved-metric-label">${label} <b>${unit ? value + unit : `${value} / ${max}`}</b></span>
     <span class="progress-track" aria-hidden="true"><i style="width:${value / max * 100}%"></i></span>
   </span>`;
 }
 
 function renderSavedCard(c: Chart) {
-  const { done, expanded } = progress(c);
+  const { done, expanded, percent } = progress(c);
   const isRecent = Date.now() - Date.parse(c.createdAt) < 86_400_000;
   let status = "ready";
   let label = "待開始";
@@ -537,7 +548,7 @@ function renderSavedCard(c: Chart) {
   } else if (done === 64) {
     status = "complete";
     label = "已完成";
-  } else if (done > 0) {
+  } else if (percent > 0) {
     status = "active";
     label = "進行中";
   } else if (isRecent) {
@@ -552,7 +563,7 @@ function renderSavedCard(c: Chart) {
     <strong>${escape(c.goal)}</strong>
     <span class="saved-progress">
       ${savedMetric("支柱展開", expanded, 8, "pillars")}
-      ${savedMetric("行動完成", done, 64, "actions")}
+      ${savedMetric("整體進度", percent, 100, "actions", "%")}
     </span>
     ${c.deadline ? `<span class="saved-deadline">期限 ${escape(c.deadline)}</span>` : ""}
   </button>`;
@@ -567,12 +578,12 @@ function structureProgress(chart: Chart, branches: BranchProgress) {
   previousStructure = { id: chart.id, confirmed };
   const cells = POS.map((index) => {
     if (index === -1) return '<li class="heatmap-core" aria-hidden="true"><span></span></li>';
-    const { total, done, stale } = branches[index];
-    const label = stale ? "待確認" : total ? `${done}/8` : "未展開";
+    const { total, done, percent, stale } = branches[index];
+    const label = stale ? "待確認" : total ? `${percent}%` : "未展開";
     const state = stale ? "review" : total ? "ready" : "waiting";
-    const detail = `${chart.subGoals[index].title}，${total ? `完成 ${done} / 8 項行動${stale ? "，支柱待確認" : ""}` : "未展開"}`;
+    const detail = `${chart.subGoals[index].title}，${total ? `累積進度 ${percent}%，已達成 ${done} / 8 項行動${stale ? "，支柱待確認" : ""}` : "未展開"}`;
     return `<li class="heatmap-cell${confirmed[index] && !previous[index] ? " raised" : ""}" data-state="${state}"
-      style="--heat: ${10 + done / 8 * 90}%" title="${escape(detail)}">
+      style="--heat: ${10 + percent * 0.9}%" title="${escape(detail)}">
       <span class="sr-only">${escape(detail)}</span>
       <span aria-hidden="true">0${index + 1}</span>
       <b aria-hidden="true">${label}</b>
@@ -580,8 +591,14 @@ function structureProgress(chart: Chart, branches: BranchProgress) {
   });
   return `<div class="structure-progress">
     <div class="heatmap-heading"><h3>支柱進度</h3><p>已確認 ${confirmed.filter(Boolean).length} / 8 個支柱</p></div>
-    <ol class="structure-pillars" aria-label="八個支柱與行動完成數" role="list">${cells.join("")}</ol>
+    <ol class="structure-pillars" aria-label="八個支柱的累積進度" role="list">${cells.join("")}</ol>
   </div>`;
+}
+function progressHeading(c: Chart, p: ReturnType<typeof progress>) {
+  const rhythm = periodRhythm(c, localDate());
+  const span = goalSpan(c);
+  return `<div class="progress-heading"><b>整體進度 ${p.percent}%</b><span>本期節奏 ${rhythm.done}/${rhythm.total}（${phaseLabel[rhythm.phase]}）</span><span>累積打卡 ${p.checkins} 次</span><span>已達成 ${p.done}/64 項</span></div>
+  <div class="progress-span">${span.start} → ${span.end}${span.estimated ? "（推算，可在「編輯目標」設定目標日期）" : ""}</div>`;
 }
 function renderChart() {
   const c = current!,
@@ -596,7 +613,7 @@ function renderChart() {
       .filter((s) => s[1])
       .map((s) => `<span>${s[0]}：${escape(s[1])}</span>`)
       .join("") || "<span>尚未設定定位資訊，可隨時編輯目標補充。</span>"
-  }</div></div><div class="chart-progress"><div>支柱展開 ${p.expanded}/8　·　行動檢核 ${p.done}/64</div><div class="progress-track"><i style="width:${p.done / 64 * 100}%"></i></div></div></div>
+  }</div></div><div class="chart-progress">${progressHeading(c, p)}<div class="progress-track" role="progressbar" aria-label="整體進度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.percent}"><i style="width:${p.percent}%"></i></div></div></div>
     ${c.stale.length ? '<div class="stale-warning">上層目標或支柱已修改，部分行動需要重新檢查。舊內容仍保留，確認適用或重新生成後即可更新。</div>' : ""}
     ${selected === null && !wholeBoard ? todayPanel(c) + reviewPanel(c) : ""}
     <div class="chart-layout">
@@ -641,7 +658,7 @@ function renderWholeBoard(chart: Chart) {
         return `<div class="whole-pillar"><strong>${escape(chart.subGoals[pillar === -1 ? action : pillar].title)}</strong></div>`;
       }
       const item = chart.expansions[pillar]?.[action];
-      const done = chart.doneActions[pillar + ":" + action];
+      const done = isComplete(chart, pillar + ":" + action, item);
       return `<div class="${done ? "whole-done" : ""}"><span>${done ? "✓ " : ""}${item ? escape(item.title) : "—"}</span></div>`;
     });
     return `<div class="whole-group${pillar === -1 ? " whole-core" : ""}">${cells.join("")}</div>`;
@@ -686,7 +703,7 @@ function renderBranch() {
   const center = atoms
     ? `<button type="button" class="cell center" data-action="collapse"><small>行動支柱</small><strong>${escape(p.title)}</strong><small class="center-return">← 返回終極目標</small></button>`
     : `<button type="button" class="cell center" data-action="expand"><small>PILLAR 0${i + 1}</small><strong>${escape(p.title)}</strong><small>展開八項行動 ↗</small></button>`;
-  const grid = atoms ? `<div class="grid" aria-label="第二層原子行動九宮格">${POS.map((j) => (j === -1 ? center : `<button class="cell ${actionIndex === j ? "selected" : ""} ${c.doneActions[i + ":" + j] ? "completed" : ""}" data-action="selectAtom" data-index="${j}" aria-controls="atomDetail" aria-expanded="${actionIndex === j}"><span class="cell-number">0${j + 1} / ${atoms[j].kind === "capability" ? "原子能力" : "原子行動"}</span>${atoms[j].startHere ? startHereTag : ""}<strong>${escape(atoms[j].title)}</strong><p>${escape(atoms[j].detail)}</p>${atomMeta(atoms[j])}<small>${cellStatus(c, i + ":" + j, atoms[j])}</small></button>`)).join("")}</div>` : `<div class="grid" aria-label="尚未展開的行動九宮格">${POS.map((j) => j === -1 ? center : '<div class="cell empty-atom" aria-hidden="true"></div>').join("")}</div>`;
+  const grid = atoms ? `<div class="grid" aria-label="第二層原子行動九宮格">${POS.map((j) => (j === -1 ? center : `<button class="cell ${actionIndex === j ? "selected" : ""} ${isComplete(c, i + ":" + j, atoms[j]) ? "completed" : ""}" data-action="selectAtom" data-index="${j}" aria-controls="atomDetail" aria-expanded="${actionIndex === j}"><span class="cell-number">0${j + 1} / ${atoms[j].kind === "capability" ? "原子能力" : "原子行動"}</span>${atoms[j].startHere ? startHereTag : ""}<strong>${escape(atoms[j].title)}</strong><p>${escape(atoms[j].detail)}</p>${atomMeta(atoms[j])}<small>${cellStatus(c, i + ":" + j, atoms[j])}</small></button>`)).join("")}</div>` : `<div class="grid" aria-label="尚未展開的行動九宮格">${POS.map((j) => j === -1 ? center : '<div class="cell empty-atom" aria-hidden="true"></div>').join("")}</div>`;
   const mini = `<button class="overview-mini" data-action="collapse" aria-label="返回第一層曼陀羅九宮格"><span class="mini-grid" aria-hidden="true">${POS.map((j) => `<i class="${j === i ? "mini-active" : j === -1 ? "mini-center" : ""}"></i>`).join("")}</span><span>返回總覽</span></button>`;
   el.innerHTML = `
     <section class="branch" id="branch">
@@ -786,7 +803,7 @@ function renderAtom() {
       <h4>具體做法</h4>
       <p>${escape(atom.detail)}</p>
       <div class="criterion"><b>${atom.kind === "capability" ? "驗證標準" : "完成標準"}</b>${escape(atom.criterion)}</div>
-      ${habit ? `<p class="checkin-history">近 7 天打卡 ${recentCheckins(c, key, today)} 次 · 累計 ${history.length} 次${history.length ? ` · 最近 ${history[history.length - 1]}` : ""}</p>` : ""}
+      ${habit ? checkinSummary(c, key, atom, today, history) : ""}
     </div>
     <div class="detail-panel-actions">
       <button type="button" data-action="toggleDone" class="${done ? "" : "amber"}" aria-pressed="${done}">${habit ? (done ? "取消今天打卡" : "✓ 今天打卡") : done ? "取消完成標記" : "✓ 標記完成"}</button>
@@ -796,6 +813,14 @@ function renderAtom() {
   positionDetailPanel();
 }
 
+function checkinSummary(c: Chart, key: string, atom: Atom, today: string, history: string[]) {
+  const { count, target, ratio, complete } = actionProgress(c, key, atom);
+  return `<div class="checkin-history">
+    <p><b>${complete ? "已達成" : "累積"} ${count} / ${target} 次</b>（${phaseLabel[atom.phase ?? 1]}目標）</p>
+    <div class="progress-track" role="progressbar" aria-label="這項行動的累積進度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(ratio * 100)}"><i style="width:${ratio * 100}%"></i></div>
+    <p>近 7 天 ${recentCheckins(c, key, today)} 次${history.length ? ` · 最近 ${history.reduce((a, b) => (a > b ? a : b))}` : ""}</p>
+  </div>`;
+}
 function closeAtomDetail() {
   const cell = document.querySelector<HTMLElement>(".branch-board [data-action=selectAtom].selected");
   actionIndex = null;
@@ -892,6 +917,7 @@ function openPrompt(op: Operation) {
         currentState: c.currentState,
         constraints: c.constraints,
         ...(c.weeklyHours !== undefined ? { weeklyHours: c.weeklyHours } : {}),
+        ...(c.targetDate ? { targetDate: c.targetDate } : {}),
       },
       note: "",
       ...(op !== "create"
@@ -1000,6 +1026,7 @@ async function finishGeneration(payload: unknown) {
             currentState: request.input.currentState,
             constraints: request.input.constraints,
             weeklyHours: request.input.weeklyHours,
+            targetDate: request.input.targetDate,
             subGoals: plan.subGoals,
             expansions: planExpansions(plan),
             revision: 0,
@@ -1228,11 +1255,13 @@ async function adopt() {
       currentState: p.input.currentState,
       constraints: p.input.constraints,
       weeklyHours: p.input.weeklyHours,
+      targetDate: p.input.targetDate,
       subGoals: (candidate as any).subGoals,
       expansions: {},
       doneActions: {},
       pillarContexts: {},
       stale: [],
+      retired: [],
       revision: 0,
       createdAt: now,
       updatedAt: now,
@@ -1290,6 +1319,7 @@ function showEdit(kind: "meta" | "pillar" | "atom") {
     if (kind === "meta") {
       copy.goal = $<HTMLTextAreaElement>("#editGoal").value.trim();
       delete copy.weeklyHours;
+      delete copy.targetDate;
       Object.assign(copy, readContext("edit"));
       if (
         ["goal", "deadline", "currentState", "constraints", "weeklyHours"].some(

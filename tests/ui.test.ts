@@ -142,7 +142,10 @@ test("DOM 流程：建立目標→Prompt→匯入候選→採用→展開→編�
   await click("selectAtom");
   assert.equal(q("#atomDetailTitle").textContent, charts[0].expansions[0][0].title);
   await click("toggleDone");
-  assert.equal(charts[0].doneActions["0:0"], true);
+  // A habit check-in adds to its history; it does not mark the habit complete.
+  assert.equal(charts[0].checkins["0:0"]?.length, 1);
+  assert.equal(charts[0].doneActions["0:0"], undefined);
+  assert.match(q("#atomDetail .checkin-history").textContent, /累積 1 \/ \d+ 次/);
   await click("editAtom");
   q("#editTitle").value = "每天練習日文五分鐘";
   q("#editForm").dispatchEvent(

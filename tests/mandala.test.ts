@@ -40,6 +40,14 @@ import {
   setActive,
   currentPhase,
   habitCalendar,
+  parseDeadline,
+  goalSpan,
+  phaseDays,
+  habitTarget,
+  actionProgress,
+  isComplete,
+  goalProgress,
+  periodRhythm,
 } from "../src/domain.ts";
 import { readTrial, storeTrial } from "../src/cloud-client.ts";
 function req(path: string, method = "GET", body?: unknown, origin?: string) {
@@ -516,14 +524,15 @@ test("完整生成：模型把同批分支順序對調時，行動仍對回正�
   });
   assert.doesNotThrow(() => fullPlanOutput.parse(result));
 });
-test("習慣打卡保留日期歷史，可取消今天；第一次打卡算已開始", () => {
+test("習慣打卡保留日期歷史，可取消今天；打卡不會把習慣標成完成", () => {
   const c = demoChart();
   c.expansions[0][0] = { ...c.expansions[0][0], frequency: "daily" };
   let next = setCheckin(c, "0:0", "2026-11-26", true);
   next = setCheckin(next, "0:0", "2026-11-28", true);
   next = setCheckin(next, "0:0", "2026-11-28", true);
   assert.deepEqual(next.checkins["0:0"], ["2026-11-26", "2026-11-28"]);
-  assert.equal(next.doneActions["0:0"], true);
+  assert.equal(next.doneActions["0:0"], undefined, "habits complete by reaching their target, not by one check-in");
+  assert.equal(isComplete(next, "0:0", next.expansions[0][0]), false);
   assert.equal(recentCheckins(next, "0:0", "2026-11-28"), 2);
   assert.equal(recentCheckins(next, "0:0", "2026-12-04"), 1, "only the last 7 days count");
   assert.equal(checkedInToday(next, "0:0", "2026-11-28"), true);
@@ -569,10 +578,20 @@ test("今日行動：最多三件、第一步優先、分散到不同支柱、�
   // Pillars awaiting review still contribute; their actions remain the user's plan.
   assert.equal(todayActions({ ...c, stale: [0, 1, 2, 3, 4, 5, 6, 7] }, today).length, 3);
 });
-test("清除分支或整張重生時一併清掉打卡紀錄；無效鍵會被移除", () => {
+test("重新拆解時舊行動的打卡移到已退役，累積打卡總數不歸零；無效鍵會被移除", () => {
   const c = setCheckin(demoChart(), "2:0", "2026-11-28", true);
   const replaced = applyCandidate(c, "expand", { actions: demoChart().expansions[2] }, 2);
-  assert.equal(replaced.checkins["2:0"], undefined);
+  assert.equal(replaced.checkins["2:0"], undefined, "the new action starts from zero");
+  assert.equal(replaced.retired.length, 1);
+  assert.equal(replaced.retired[0].pillar, 2);
+  assert.equal(replaced.retired[0].title, c.expansions[2][0].title);
+  assert.deepEqual(replaced.retired[0].dates, ["2026-11-28"]);
+  assert.equal(goalProgress(replaced).checkins, 1, "accumulated check-ins survive re-planning");
+  assert.equal(chartSchema.parse(replaced).retired.length, 1);
+  // Re-planning the whole chart retires every pillar's history too.
+  const all = applyCandidate(setCheckin(c, "5:1", "2026-11-27", true), "all", { subGoals: c.subGoals });
+  assert.equal(all.retired.length, 2);
+  assert.equal(goalProgress(all).checkins, 2);
   const orphan = { ...c, expansions: { ...c.expansions } };
   delete orphan.expansions[2];
   assert.equal(validProgress(orphan).checkins["2:0"], undefined);
@@ -610,7 +629,10 @@ test("分享卡摘要：完成數、近 7 天打卡與連續天數", () => {
   for (const d of ["2026-11-26", "2026-11-27", "2026-11-28"]) c = setCheckin(c, "0:0", d, true);
   c = setDone(c, "1:1", "2026-11-28", true);
   const s = shareSummary(c, "2026-11-28");
-  assert.equal(s.done, 2);
+  assert.equal(s.done, 1, "three check-ins do not complete a habit; the one-time task does");
+  assert.equal(s.percent, goalProgress(c).percent);
+  assert.ok(s.percent > 0);
+  assert.equal(s.pillars[1].percent, Math.round((1 / 8) * 100));
   assert.equal(s.total, 64);
   assert.equal(s.week, 4);
   assert.equal(s.streak, 3);
@@ -618,6 +640,69 @@ test("分享卡摘要：完成數、近 7 天打卡與連續天數", () => {
   // A streak that ended yesterday still counts until today is over.
   assert.equal(checkinStreak(c, "2026-11-29"), 3);
   assert.equal(checkinStreak(c, "2026-11-30"), 0);
+});
+test("期限文字推算日期：半年、N 年、N 個月、N 週、N 天與年月", () => {
+  const start = "2026-11-29";
+  assert.equal(parseDeadline("半年內", start), "2027-05-30");
+  assert.equal(parseDeadline("一年內", start), "2027-11-29");
+  assert.equal(parseDeadline("3 個月", start), "2027-02-27");
+  assert.equal(parseDeadline("十二週", start), "2027-02-21");
+  assert.equal(parseDeadline("兩個星期", start), "2026-12-13");
+  assert.equal(parseDeadline("30天", start), "2026-12-29");
+  assert.equal(parseDeadline("2027 年 6 月前", start), "2027-06-01");
+  assert.equal(parseDeadline("2027/6/15", start), "2027-06-15");
+  assert.equal(parseDeadline("2020 年 1 月", start), undefined, "dates in the past are ignored");
+  assert.equal(parseDeadline("盡快", start), undefined);
+  assert.equal(parseDeadline("", start), undefined);
+});
+test("目標次數：第一階段是第一個月，其餘由中期與後期平分；目標日期優先於期限文字", () => {
+  const base = { createdAt: "2026-11-29T04:00:00.000Z", deadline: "半年內" };
+  assert.equal(goalSpan(base).days, 182);
+  assert.equal(goalSpan(base).estimated, true);
+  assert.deepEqual([1, 2, 3].map((p) => phaseDays(base, p)), [30, 76, 76]);
+  const withDate = { ...base, targetDate: "2027-02-27" };
+  assert.equal(goalSpan(withDate).days, 90);
+  assert.equal(goalSpan(withDate).estimated, false);
+  // Unknown deadlines fall back to 90 days; short goals split into thirds.
+  assert.equal(goalSpan({ ...base, deadline: "盡快" }).days, 90);
+  assert.deepEqual([1, 2, 3].map((p) => phaseDays({ ...base, deadline: "30 天" }, p)), [10, 10, 10]);
+  const atom = demoChart().expansions[0][0];
+  assert.equal(habitTarget(base, { ...atom, frequency: "daily", phase: 1 }), 30);
+  assert.equal(habitTarget(base, { ...atom, frequency: "weekly", phase: 1 }), 4);
+  assert.equal(habitTarget(base, { ...atom, frequency: "weekly", phase: 2 }), 11);
+  assert.equal(habitTarget(base, { ...atom, frequency: "monthly", phase: 3 }), 3);
+  assert.equal(habitTarget(base, { ...atom, frequency: "once", phase: 1 }), 1);
+});
+test("累積進度：習慣達到目標次數才算完成，整體進度取每項上限 100% 的平均", () => {
+  let c = { ...demoChart(), deadline: "一年內", createdAt: "2026-11-01T04:00:00.000Z" };
+  const weekly = c.expansions[0][0];
+  assert.equal(habitTarget(c, weekly), 4);
+  for (const d of ["2026-11-02", "2026-11-09", "2026-11-16"]) c = setCheckin(c, "0:0", d, true);
+  assert.deepEqual(actionProgress(c, "0:0", weekly), { count: 3, target: 4, ratio: 0.75, complete: false });
+  c = setCheckin(c, "0:0", "2026-11-23", true);
+  assert.equal(actionProgress(c, "0:0", weekly).complete, true);
+  // Extra check-ins keep counting but do not push progress past 100%.
+  c = setCheckin(c, "0:0", "2026-11-28", true);
+  assert.equal(actionProgress(c, "0:0", weekly).ratio, 1);
+  c = setDone(c, "0:1", "2026-11-28", true);
+  const g = goalProgress(c);
+  assert.equal(g.complete, 2);
+  assert.equal(g.pillars[0].percent, 25);
+  assert.equal(g.percent, 3, "two of 64 actions done is about 3%");
+  assert.equal(g.checkins, 6, "five habit check-ins and the one-time task's date");
+  // Older charts marked habits done on the first check-in; that no longer counts as complete.
+  const legacy = { ...demoChart(), doneActions: { "0:0": true }, checkins: { "0:0": ["2026-11-28"] } };
+  assert.equal(isComplete(legacy, "0:0", legacy.expansions[0][0]), false);
+});
+test("本期節奏：目前階段的行動中，本期已做的項數", () => {
+  const today = "2026-11-28";
+  let c = demoChart();
+  assert.deepEqual(periodRhythm(c, today), { phase: 1, done: 0, total: 16 });
+  c = setCheckin(c, "0:0", today, true);
+  c = setDone(c, "3:1", today, true);
+  assert.deepEqual(periodRhythm(c, today), { phase: 1, done: 2, total: 16 });
+  // A week later the weekly habit is due again; the one-time task stays done.
+  assert.deepEqual(periodRhythm(c, "2026-12-05"), { phase: 1, done: 1, total: 16 });
 });
 test("訪客表格存在瀏覽器本機，並搬移舊的分頁暫存", () => {
   const memory = () => {

@@ -2110,3 +2110,45 @@ dialog::backdrop {
   min-width: 0;
   font: 13px monospace;
 }
+
+/* Phase 5: accumulated progress */
+.progress-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 12px;
+}
+.progress-heading b {
+  color: var(--amber);
+  font-size: 15px;
+}
+.progress-span {
+  margin-top: 4px;
+}
+.field-hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.today-count {
+  display: inline-block;
+  margin-left: 8px;
+  color: var(--amber);
+  font-size: 12px;
+}
+.checkin-history .progress-track {
+  margin: 6px 0 8px;
+}
+.checkin-history p {
+  margin: 0;
+}
+@media (max-width: 720px) {
+  .progress-heading {
+    justify-content: flex-start;
+  }
+  .chart-progress {
+    text-align: left;
+  }
+}

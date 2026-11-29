@@ -1,4 +1,4 @@
-import type { Chart } from "./domain.ts";
+import { goalProgress, isComplete, type Chart } from "./domain.ts";
 
 const POS = [0, 1, 2, 3, -1, 4, 5, 6, 7];
 const branches = POS.flatMap((pillar, i) =>
@@ -101,7 +101,7 @@ export function svgChart(chart: Chart, fontBase64?: string) {
         cells[row * 3 + action.row][col * 3 + action.col] = {
           text: item.title,
           kind: "action",
-          done: !!chart.doneActions[pillar + ":" + action.pillar],
+          done: isComplete(chart, pillar + ":" + action.pillar, item),
         };
     }
   }
@@ -147,6 +147,6 @@ export function svgChart(chart: Chart, fontBase64?: string) {
     <path d="M36 77H1182" stroke="#a6916e"/>
     ${backgrounds.join("")}${frames}${pillarArrows("pillar-direction", left, top)}${labels.join("")}
     <text x="36" y="836" font-size="13" fill="#4f5c70">中心目標 → 八個支柱 → 六十四項行動</text>
-    <text x="1182" y="836" text-anchor="end" font-size="13" fill="#4f5c70">已檢核 ${Object.values(chart.doneActions).filter(Boolean).length} / 64</text>
+    <text x="1182" y="836" text-anchor="end" font-size="13" fill="#4f5c70">整體進度 ${goalProgress(chart).percent}% · 已達成 ${goalProgress(chart).complete} / 64</text>
   </svg>`;
 }

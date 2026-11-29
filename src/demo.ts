@@ -119,6 +119,7 @@ export function demoChart(): Chart {
     doneActions: {},
     checkins: {},
     stale: [],
+    retired: [],
     revision: 0,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
