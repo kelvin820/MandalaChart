@@ -3,7 +3,7 @@ import { z } from "zod";
 import { json } from "./api.ts";
 import { CloudStore } from "./cloud-store.ts";
 import { isPushEndpoint, pushKeys, sendPush, type PushKeys, type PushSubscription } from "./webpush.ts";
-import { todayActions, type Chart } from "../src/domain.ts";
+import { isActiveWish, todayActions, type Chart } from "../src/domain.ts";
 
 /**
  * Daily reminders for members. One gentle notification a day at most, only
@@ -21,7 +21,9 @@ function daysBetween(from: string, to: string) {
 }
 
 /** What to say today, or null to stay quiet. */
-export function reminderFor(charts: Chart[], today: string): Reminder | null {
+export function reminderFor(all: Chart[], today: string): Reminder | null {
+  // Paused, achieved and archived wishes never send reminders.
+  const charts = all.filter(isActiveWish);
   const dates = charts.flatMap((c) => Object.values(c.checkins).flat()).filter((d) => d <= today);
   if (dates.includes(today)) return null;
   const recent = [...charts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

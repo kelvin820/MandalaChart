@@ -127,6 +127,9 @@ const retiredSchema = z.object({
 });
 /** 22 base64url characters: 128 random bits. */
 export const shareTokenPattern = /^[A-Za-z0-9_-]{22}$/;
+/** Where a wish stands. Only active wishes appear in Today, reminders and stuck reviews. */
+export const wishStatusSchema = z.enum(["active", "paused", "done", "archived"]);
+export type WishStatus = z.infer<typeof wishStatusSchema>;
 export const chartSchema = z.object({
   id: z.string().uuid(),
   goal: z.string().trim().min(1).max(200),
@@ -148,6 +151,8 @@ export const chartSchema = z.object({
   // Check-in history of actions replaced by re-planning, so accumulated effort is never lost.
   retired: z.array(retiredSchema).max(512).default([]),
   stale: z.array(z.number().int().min(0).max(7)).default([]),
+  status: wishStatusSchema.default("active"),
+  statusAt: z.string().datetime().optional(),
   // Public share link. Only the server sets this; saves from the client keep the stored value.
   share: z
     .object({
@@ -856,4 +861,58 @@ export function applyCheckins(chart: Chart, ops: CheckinOp[]) {
     if (JSON.stringify([c.checkins[op.key] ?? null, c.doneActions[op.key] ?? null]) !== before) applied++;
   }
   return { chart: c, applied, skipped };
+}
+
+export const isActiveWish = (c: Pick<Chart, "status">) => (c.status ?? "active") === "active";
+export function setWishStatus(chart: Chart, status: WishStatus, now = new Date()): Chart {
+  return { ...structuredClone(chart), status, statusAt: now.toISOString() };
+}
+export type TodayGroup = { chart: Chart; items: TodayItem[] };
+/**
+ * Today across every active wish: up to `limit` actions, taken in turns
+ * (most recently updated wish first) so each wish gets a share before any
+ * wish gets a second one.
+ */
+export function todayAcross(charts: Chart[], today: string, limit = 6): TodayGroup[] {
+  const groups = charts
+    .filter(isActiveWish)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .map((chart) => ({ chart, queue: todayActions(chart, today, 3), items: [] as TodayItem[] }));
+  let left = limit;
+  while (left > 0 && groups.some((g) => g.queue.length))
+    for (const g of groups) {
+      if (!left) break;
+      const next = g.queue.shift();
+      if (next) {
+        g.items.push(next);
+        left--;
+      }
+    }
+  return groups.filter((g) => g.items.length).map(({ chart, items }) => ({ chart, items }));
+}
+/** Weekly minutes the current phase of every active wish asks for, against the time the wishes declare. */
+export function weeklyLoad(charts: Chart[], today: string) {
+  const active = charts.filter(isActiveWish);
+  let minutes = 0;
+  for (const c of active) {
+    const phase = currentPhase(c, today);
+    for (const [p, list] of Object.entries(c.expansions))
+      list.forEach((a, j) => {
+        if ((a.phase ?? 1) === phase && !isComplete(c, `${p}:${j}`, a)) minutes += weeklyMinutes(a);
+      });
+  }
+  const declared = active.map((c) => c.weeklyHours).filter((h): h is number => h !== undefined);
+  // Each wish states the time it may use; the largest one is the best guess of the person's total.
+  const available = declared.length ? Math.max(...declared) : undefined;
+  return {
+    wishes: active.length,
+    minutes: Math.round(minutes),
+    available,
+    over: available !== undefined && active.length > 1 && minutes > available * 60 * 1.1,
+  };
+}
+/** Latest check-in date of the chart, including replaced actions. */
+export function lastCheckin(c: Chart) {
+  const dates = [...Object.values(c.checkins).flat(), ...c.retired.flatMap((r) => r.dates)];
+  return dates.length ? dates.reduce((a, b) => (a > b ? a : b)) : undefined;
 }

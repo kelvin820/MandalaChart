@@ -30,6 +30,13 @@ import {
   periodRhythm,
   applyCheckins,
   checkinOps,
+  isActiveWish,
+  lastCheckin,
+  setWishStatus,
+  todayAcross,
+  weeklyLoad,
+  type TodayItem,
+  type WishStatus,
   type CheckinOp,
   type Frequency,
   type Chart,
@@ -279,13 +286,16 @@ async function load() {
   const id = location.hash.slice(1);
   current = charts.find((c) => c.id === id) ?? null;
   const launchedAsApp = new URLSearchParams(location.search).has("app");
-  if (!current && launchedAsApp && charts.length) {
-    current = charts.reduce((a, b) => (a.updatedAt > b.updatedAt ? a : b));
+  const activeWishes = charts.filter(isActiveWish);
+  if (!current && launchedAsApp && activeWishes.length === 1) {
+    current = activeWishes[0];
     history.replaceState(null, "", "/#" + current.id);
   }
   render();
-  if (launchedAsApp && current)
-    document.querySelector<HTMLElement>(".today-panel")?.scrollIntoView({ block: "start" });
+  if (launchedAsApp)
+    document
+      .querySelector<HTMLElement>(current ? ".today-panel" : ".across-panel")
+      ?.scrollIntoView({ block: "start" });
   restorePending();
   const purchase = new URL(location.href).searchParams.get("purchase");
   if (purchase && cloud?.signedIn) void showPurchase(purchase);
@@ -405,6 +415,7 @@ function renderHome() {
     ["拆成可以開始的行動", "每個支柱各有八項行動，可以逐一檢核。"],
   ];
   app.innerHTML = `
+    ${acrossPanel()}
     <section class="hero">
       <div class="hero-copy">
         <h1>從一個願望，<br><em>走出下一步。</em></h1>
@@ -458,9 +469,7 @@ function renderHome() {
           ${guest() ? "" : '<button class="quiet" data-action="import">匯入備份</button><a class="quiet button-link" href="/api/backup.json" target="_blank" rel="noopener">備份全部 ↓</a>'}
         </div>
       </div>
-      ${charts.length
-        ? `<div class="saved-list">${[...charts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(renderSavedCard).join("")}</div>`
-        : '<div class="empty">還沒有建立目標。先寫下一個願望，或試用一張已填範例。</div>'}
+      ${savedGroups()}
     </section>`;
   $("#createForm").onsubmit = (e) => {
     e.preventDefault();
@@ -535,23 +544,84 @@ function cellStatus(c: Chart, key: string, a: Atom) {
   }
   return c.doneActions[key] ? "✓ 已完成" : "檢視做法與完成標準 ↗";
 }
+function todayItem(c: Chart, { pillar, key, atom }: TodayItem) {
+  const p = actionProgress(c, key, atom);
+  return `<li class="today-item">
+        <div>
+          <small>支柱 0${pillar + 1} · ${escape(c.subGoals[pillar].title)}</small>
+          <strong>${atom.startHere ? "★ " : ""}${escape(atom.title)}</strong>
+          ${atomMeta(atom)}${isHabit(atom) ? `<span class="today-count">累積 ${p.count}/${p.target} 次</span>` : ""}
+        </div>
+        <button type="button" class="amber" data-action="checkin" data-chart="${c.id}" data-key="${key}">${isHabit(atom) ? "✓ 今天打卡" : "✓ 完成"}</button>
+      </li>`;
+}
+/** Home page: today's actions from every active wish, grouped by wish, at most six. */
+function acrossPanel() {
+  const active = charts.filter(isActiveWish);
+  if (!active.length || loadError) return "";
+  const today = localDate();
+  const groups = todayAcross(charts, today);
+  const load = weeklyLoad(charts, today);
+  const body = groups.length
+    ? groups
+        .map(
+          ({ chart, items }) => `<div class="across-group">
+        <button type="button" class="across-wish" data-action="open" data-id="${chart.id}">${escape(chart.goal)} <span aria-hidden="true">↗</span></button>
+        <ol class="today-list" role="list">${items.map((item) => todayItem(chart, item)).join("")}</ol>
+      </div>`,
+        )
+        .join("")
+    : '<p class="note">所有進行中的願望，今天該做的都完成了。明天再回來。</p>';
+  const warning = load.over
+    ? `<p class="note load-warning">進行中的 ${load.wishes} 個願望，本階段每週合計約 ${formatHours(load.minutes)} 小時，超過你設定的 ${load.available} 小時。可以先暫停一個願望，讓其他願望走得更穩。</p>`
+    : "";
+  return `<section class="today-panel across-panel" aria-labelledby="acrossTitle">
+    <div class="today-heading"><h2 id="acrossTitle" tabindex="-1">今天先做這幾件</h2><span>${today} · ${active.length} 個進行中的願望</span></div>
+    ${body}
+    ${warning}
+    ${reminderRow()}
+  </section>`;
+}
+function statusPanel(c: Chart) {
+  const p = progress(c);
+  const since = c.statusAt ? `（${c.statusAt.slice(0, 10)} 起）` : "";
+  const text = {
+    active: "",
+    paused: `這個願望暫停中${since}。不會出現在「今天」與提醒裡，累積打卡 ${p.checkins} 次都保留著，準備好了就恢復。`,
+    done: `🏆 已實現${since}！累積打卡 ${p.checkins} 次，整體進度 ${p.percent}%。這張表會留在成就館。`,
+    archived: `已封存${since}。不會出現在「今天」、提醒與每週回顧裡，紀錄都保留著。`,
+  }[c.status];
+  return `<section class="today-panel status-panel" data-status="${c.status}"><p>${text}</p>${
+    c.status === "archived" ? "" : '<button type="button" data-action="setStatus" data-status="active">恢復進行</button>'
+  }</section>`;
+}
+function statusButtons(c: Chart) {
+  const b = (to: WishStatus, label: string) => `<button data-action="setStatus" data-status="${to}">${label}</button>`;
+  if (c.status === "active") return b("paused", "暫停") + b("done", "標記為已實現");
+  if (c.status === "archived") return b("active", "取消封存");
+  return b("archived", "封存");
+}
+function savedGroups() {
+  if (!charts.length) return '<div class="empty">還沒有建立目標。先寫下一個願望，或試用一張已填範例。</div>';
+  const sorted = [...charts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const by = (s: WishStatus) => sorted.filter((c) => c.status === s);
+  const list = (items: Chart[]) => `<div class="saved-list">${items.map(renderSavedCard).join("")}</div>`;
+  const group = (title: string, items: Chart[], note = "") =>
+    items.length ? `<h3 class="saved-group-title">${title} <span class="step">${items.length}</span></h3>${note}${list(items)}` : "";
+  const archived = by("archived");
+  return (
+    group("進行中", by("active")) +
+    group("暫停中", by("paused"), '<p class="note">暫停的願望不會出現在「今天」，也不會收到提醒；累積都保留著。</p>') +
+    group("成就館", by("done")) +
+    (archived.length ? `<details class="saved-archive"><summary>封存 ${archived.length} 張</summary>${list(archived)}</details>` : "")
+  );
+}
 function todayPanel(c: Chart) {
   const today = localDate();
   const items = todayActions(c, today);
   if (!Object.keys(c.expansions).length) return "";
   const body = items.length
-    ? `<ol class="today-list" role="list">${items
-        .map(
-          ({ pillar, key, atom }) => `<li class="today-item">
-        <div>
-          <small>支柱 0${pillar + 1} · ${escape(c.subGoals[pillar].title)}</small>
-          <strong>${atom.startHere ? "★ " : ""}${escape(atom.title)}</strong>
-          ${atomMeta(atom)}${isHabit(atom) ? `<span class="today-count">累積 ${actionProgress(c, key, atom).count}/${actionProgress(c, key, atom).target} 次</span>` : ""}
-        </div>
-        <button type="button" class="amber" data-action="checkin" data-key="${key}">${isHabit(atom) ? "✓ 今天打卡" : "✓ 完成"}</button>
-      </li>`,
-        )
-        .join("")}</ol>`
+    ? `<ol class="today-list" role="list">${items.map((item) => todayItem(c, item)).join("")}</ol>`
     : '<p class="note">今天該做的都完成了。明天再回來看看下一步。</p>';
   return `<section class="today-panel" aria-labelledby="todayTitle">
     <div class="today-heading"><h2 id="todayTitle" tabindex="-1">今天先做這幾件</h2><span>${today}</span></div>
@@ -632,6 +702,18 @@ function renderSavedCard(c: Chart) {
     status = "new";
     label = "剛建立";
   }
+  if (c.status === "paused") {
+    status = "paused";
+    label = "暫停中";
+  } else if (c.status === "done") {
+    status = "complete";
+    label = "已實現";
+  } else if (c.status === "archived") {
+    status = "archived";
+    label = "已封存";
+  }
+  const rhythm = periodRhythm(c, localDate());
+  const last = lastCheckin(c);
   return `<button type="button" class="saved-card" data-action="open" data-id="${c.id}" data-status="${status}">
     <span class="saved-card-kicker">
       <span class="saved-state">${label}</span>
@@ -642,6 +724,7 @@ function renderSavedCard(c: Chart) {
       ${savedMetric("支柱展開", expanded, 8, "pillars")}
       ${savedMetric("整體進度", percent, 100, "actions", "%")}
     </span>
+    ${expanded ? `<span class="saved-rhythm">本期節奏 ${rhythm.done}/${rhythm.total} · ${last ? `最近打卡 ${last.slice(5).replace("-", "/")}` : "還沒打卡"}</span>` : ""}
     ${c.deadline ? `<span class="saved-deadline">期限 ${escape(c.deadline)}</span>` : ""}
   </button>`;
 }
@@ -680,7 +763,7 @@ function progressHeading(c: Chart, p: ReturnType<typeof progress>) {
 function renderChart() {
   const c = current!,
     p = progress(c);
-  app.innerHTML = `<div class="chart-toolbar"><button class="quiet" data-action="home">← 我的曼陀羅表</button><div class="toolbar-actions"><button data-action="editMeta">編輯目標</button><button data-action="regenAll">整張重新生成</button><button data-action="delete" class="danger">刪除</button></div></div><div class="chart-outline"><b>01 目標定位</b><i></i><b>02 八個支柱</b><i></i><span>${p.expanded ? "03 行動拆解" : "03 等待展開"}</span><i></i><span>04 檢視成果</span></div><div class="chart-heading"><div><div class="eyebrow">YOUR NORTH STAR</div><h1>${escape(c.goal)}</h1><div class="context-summary">${
+  app.innerHTML = `<div class="chart-toolbar"><button class="quiet" data-action="home">← 我的曼陀羅表</button><div class="toolbar-actions">${statusButtons(c)}<button data-action="editMeta">編輯目標</button><button data-action="regenAll">整張重新生成</button><button data-action="delete" class="danger">刪除</button></div></div><div class="chart-outline"><b>01 目標定位</b><i></i><b>02 八個支柱</b><i></i><span>${p.expanded ? "03 行動拆解" : "03 等待展開"}</span><i></i><span>04 檢視成果</span></div><div class="chart-heading"><div><div class="eyebrow">YOUR NORTH STAR</div><h1>${escape(c.goal)}</h1><div class="context-summary">${
     [
       ["期限", c.deadline],
       ["起點", c.currentState],
@@ -692,7 +775,7 @@ function renderChart() {
       .join("") || "<span>尚未設定定位資訊，可隨時編輯目標補充。</span>"
   }</div></div><div class="chart-progress">${progressHeading(c, p)}<div class="progress-track" role="progressbar" aria-label="整體進度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.percent}"><i style="width:${p.percent}%"></i></div></div></div>
     ${c.stale.length ? '<div class="stale-warning">上層目標或支柱已修改，部分行動需要重新檢查。舊內容仍保留，確認適用或重新生成後即可更新。</div>' : ""}
-    ${selected === null && !wholeBoard ? todayPanel(c) + reviewPanel(c) : ""}
+    ${selected === null && !wholeBoard ? (isActiveWish(c) ? todayPanel(c) + reviewPanel(c) : statusPanel(c)) : ""}
     <div class="chart-layout">
       <section>${selected !== null ? '<div id="branchArea"></div>' : wholeBoard ? renderWholeBoard(c) : overviewGrid(c, p.branches)}</section>
       <aside class="chart-aside">
@@ -1381,6 +1464,7 @@ async function adopt() {
       pillarContexts: {},
       stale: [],
       retired: [],
+      status: "active",
       revision: 0,
       createdAt: now,
       updatedAt: now,
@@ -2033,18 +2117,34 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     }
     return;
   }
+  if (action === "setStatus") {
+    const to = button.dataset.status as WishStatus;
+    await saveChart(setWishStatus(current!, to));
+    renderChart();
+    toast(
+      {
+        active: "已恢復進行，會重新出現在「今天」。",
+        paused: "已暫停。累積都保留著，隨時可以恢復。",
+        done: "恭喜！這個願望已移入成就館。",
+        archived: "已封存。紀錄都保留著。",
+      }[to],
+    );
+    return;
+  }
   if (action === "checkin") {
     const key = button.dataset.key!;
     const [p, a] = key.split(":").map(Number);
-    const atom = current?.expansions[p]?.[a];
-    if (!atom) return;
+    const wish = charts.find((c) => c.id === button.dataset.chart) ?? current;
+    const atom = wish?.expansions[p]?.[a];
+    if (!wish || !atom) return;
     button.setAttribute("disabled", "");
     const today = localDate();
     try {
-      await sendCheckins(current!, checkinOps(current!, key, atom, today, true));
-      renderChart();
+      await sendCheckins(wish, checkinOps(wish, key, atom, today, true));
+      if (current) renderChart();
+      else renderHome();
       toast(isHabit(atom) ? `已打卡：${atom.title}` : `已完成：${atom.title}`);
-      document.querySelector<HTMLElement>("#todayTitle")?.focus?.({ preventScroll: true });
+      document.querySelector<HTMLElement>(current ? "#todayTitle" : "#acrossTitle")?.focus?.({ preventScroll: true });
     } finally {
       button.removeAttribute("disabled");
     }
@@ -2292,4 +2392,17 @@ void load();
 
 // Installed app: keep the shell available offline. Skipped where service workers are unavailable.
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost"))
-  addEventListener("load", () => void navigator.serviceWorker.register("/sw.js").catch(() => undefined));
+  addEventListener("load", () => {
+    // A new release takes over right after opening: reload once so this page runs the new
+    // scripts too. Later on, only suggest it so nothing the person is typing gets lost.
+    const updating = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!updating || reloaded) return;
+      if (performance.now() < 15_000 && !document.querySelector("dialog[open]")) {
+        reloaded = true;
+        location.reload();
+      } else toast("有新版本，重新整理頁面即可更新。");
+    });
+    void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+  });

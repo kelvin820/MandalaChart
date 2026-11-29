@@ -120,6 +120,7 @@ export function demoChart(): Chart {
     checkins: {},
     stale: [],
     retired: [],
+    status: "active",
     revision: 0,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
