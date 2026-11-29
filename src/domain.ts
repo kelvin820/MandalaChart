@@ -113,6 +113,8 @@ export function planExpansions(plan: z.infer<typeof fullPlanOutput>) {
   return Object.fromEntries(plan.branches.map(({ actions }, i) => [i, markFirstStep(actions)]));
 }
 const indexKey = z.string().regex(/^[0-7]$/);
+/** 22 base64url characters: 128 random bits. */
+export const shareTokenPattern = /^[A-Za-z0-9_-]{22}$/;
 export const chartSchema = z.object({
   id: z.string().uuid(),
   goal: z.string().trim().min(1).max(200),
@@ -132,6 +134,15 @@ export const chartSchema = z.object({
     )
     .default({}),
   stale: z.array(z.number().int().min(0).max(7)).default([]),
+  // Public share link. Only the server sets this; saves from the client keep the stored value.
+  share: z
+    .object({
+      token: z.string().regex(shareTokenPattern),
+      since: z.string().datetime(),
+      // When the preview image was last uploaded; it versions the image URL for link-preview caches.
+      card: z.string().datetime().optional(),
+    })
+    .optional(),
   revision: z.number().int().nonnegative(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),

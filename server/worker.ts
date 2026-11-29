@@ -8,7 +8,7 @@ export default {
     env: ModelEnv & { DB?: D1Database; BUCKET?: R2Bucket },
   ) {
     const path = new URL(request.url).pathname;
-    if (path.startsWith("/api/")) {
+    if (path.startsWith("/api/") || path.startsWith("/s/")) {
       if (!env.DB) return json({ error: "雲端資料庫尚未完成設定。" }, 503);
       return api(
         request,
@@ -22,9 +22,9 @@ export default {
                 const file = await env.BUCKET!.get(key);
                 return file ? new Uint8Array(await file.arrayBuffer()) : null;
               },
-              async put(key: string, bytes: Uint8Array) {
+              async put(key: string, bytes: Uint8Array, contentType = "application/pdf") {
                 await env.BUCKET!.put(key, bytes, {
-                  httpMetadata: { contentType: "application/pdf" },
+                  httpMetadata: { contentType },
                 });
               },
             }

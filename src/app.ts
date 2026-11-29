@@ -32,7 +32,7 @@ import {
   type Atom,
 } from "./domain.ts";
 import { demoChart } from "./demo.ts";
-import { drawShareCard } from "./share-card.ts";
+import { drawOgCard, drawShareCard } from "./share-card.ts";
 import { accountClient, accountHeaders, readTrial, storeTrial } from "./cloud-client.ts";
 const $ = <T extends HTMLElement = HTMLElement>(s: string) =>
   document.querySelector<T>(s)!;
@@ -607,6 +607,7 @@ function renderChart() {
         <div class="chart-aside-actions">
           <button data-action="export">匯出曼陀羅表 ↗</button>
           <button data-action="shareCard" ${p.expanded ? "" : "disabled"}>分享進度卡 ↗</button>
+          <button data-action="shareLink" ${p.expanded ? "" : "disabled"}>${c.share ? "公開連結 · 分享中" : "建立公開連結"} ↗</button>
           <button data-action="worlds" ${p.expanded < 8 || c.stale.length ? "disabled" : ""}>前往灯火の八咫 ↗</button>
         </div>
         ${guest() ? accountNotice() : ""}
@@ -1399,6 +1400,69 @@ async function preparePdf(button: HTMLElement) {
     button.removeAttribute("disabled");
   }
 }
+const shareUrl = (c: Chart) => (c.share ? `${location.origin}/s/${c.share.token}` : "");
+const SHARE_PUBLIC_NOTE =
+  "拿到連結的人可以看到：目標、八個支柱名稱、行動完成數、近 7 天打卡與連續天數。不會公開行動內容、做法、起點、限制與每週時間。";
+function replaceChart(chart: Chart) {
+  charts = charts.map((x) => (x.id === chart.id ? chart : x));
+  if (current?.id === chart.id) current = chart;
+}
+/** Uploads a fresh link-preview image. Sharing still works if this fails. */
+async function uploadShareCard(c: Chart) {
+  const blob = await drawOgCard(shareSummary(c, localDate()));
+  const result = await api<{ chart: Chart }>(`/api/charts/${c.id}/share/card`, {
+    method: "PUT",
+    headers: { "Content-Type": "image/jpeg" },
+    body: blob,
+  });
+  replaceChart(result.chart);
+}
+function openShareLink() {
+  const c = current!;
+  if (guest()) {
+    show(
+      modal(
+        "註冊後可建立公開連結",
+        "<p>訪客的表格只存在這台裝置，別人無法透過連結看到。註冊並保存這份目標後，就能建立公開進度連結。</p>",
+        cloud?.publishableKey ? '<button type="button" class="primary" data-action="signUp">免費註冊 ↗</button>' : "",
+      ),
+    );
+    return;
+  }
+  if (!c.share) {
+    show(
+      modal(
+        "建立公開進度連結",
+        `<p>${SHARE_PUBLIC_NOTE}</p><p class="note">連結不會被搜尋引擎收錄，你可以隨時停止分享，舊連結會立即失效。</p>`,
+        '<button type="button" data-action="close">取消</button><button type="button" class="primary" data-action="shareCreate">建立連結</button>',
+      ),
+    );
+    return;
+  }
+  const url = shareUrl(c);
+  show(
+    modal(
+      "公開進度連結",
+      `<p>${SHARE_PUBLIC_NOTE}</p>
+      <label class="label" for="shareUrl">分享連結</label>
+      <div class="share-link-row"><input id="shareUrl" readonly value="${escape(url)}"><button type="button" data-action="shareCopy">複製</button></div>
+      <p class="note">頁面上的數字會跟著你的進度即時更新。${c.share.card ? "" : "預覽圖產生後，貼到社群會顯示進度卡。"}</p>
+      <div id="shareStatus" role="status" class="note"></div>`,
+      `<button type="button" class="danger" data-action="shareStop">停止分享</button><a class="button-link" href="${escape(url)}" target="_blank" rel="noopener">開啟分享頁 ↗</a>${typeof navigator.share === "function" ? '<button type="button" class="primary" data-action="shareSend">分享…</button>' : ""}`,
+    ),
+  );
+  // Keep the link-preview image in step with recent progress.
+  if (!c.share.card || Date.parse(c.share.card) < Date.parse(c.updatedAt))
+    void uploadShareCard(c)
+      .then(() => {
+        const status = document.querySelector("#shareStatus");
+        if (status) status.textContent = "已更新預覽圖。";
+      })
+      .catch(() => {
+        const status = document.querySelector("#shareStatus");
+        if (status) status.textContent = "預覽圖暫時無法更新，分享頁仍可正常開啟。";
+      });
+}
 function openExport() {
   if (guest()) {
     show(modal("匯出試用目標", `<div class="export-preview">${svgChart(current!)}</div>`,
@@ -1529,6 +1593,59 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     link.download = svg ? "曼陀羅表.svg" : "曼陀羅表.json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    return;
+  }
+  if (action === "shareLink") {
+    openShareLink();
+    return;
+  }
+  if (action === "shareCreate") {
+    button.setAttribute("disabled", "");
+    try {
+      const result = await api<{ chart: Chart }>(`/api/charts/${current!.id}/share`, { method: "POST" });
+      replaceChart(result.chart);
+      renderChart();
+      openShareLink();
+      toast("已建立公開連結。");
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      button.removeAttribute("disabled");
+    }
+    return;
+  }
+  if (action === "shareCopy") {
+    const input = $<HTMLInputElement>("#shareUrl");
+    try {
+      await navigator.clipboard.writeText(input.value);
+      toast("已複製分享連結。");
+    } catch {
+      input.select();
+      toast("請手動複製已選取的連結。");
+    }
+    return;
+  }
+  if (action === "shareSend") {
+    try {
+      await navigator.share({ title: current!.goal, text: "我的願望進度", url: shareUrl(current!) });
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") toast("無法開啟系統分享，請改用複製連結。");
+    }
+    return;
+  }
+  if (action === "shareStop") {
+    button.setAttribute("disabled", "");
+    try {
+      const result = await api<{ chart: Chart }>(`/api/charts/${current!.id}/share`, { method: "DELETE" });
+      replaceChart(result.chart);
+      if (dialog.open) dialog.close();
+      renderChart();
+      toast("已停止分享，舊連結已失效。");
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      button.removeAttribute("disabled");
+    }
     return;
   }
   if (action === "downloadIcs") {

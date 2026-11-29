@@ -21,6 +21,16 @@ export class D1Store implements Store {
       .first<{ payload: string }>();
     return r ? chartSchema.parse(JSON.parse(r.payload)) : null;
   }
+  /** The shared chart and its owner. The token lives in the payload, so no extra table is needed. */
+  async byShare(token: string) {
+    const r = await this.db
+      .prepare(
+        "SELECT owner, payload FROM mandala_charts WHERE json_extract(payload,'$.share.token')=? LIMIT 1",
+      )
+      .bind(token)
+      .first<{ owner: string; payload: string }>();
+    return r ? { owner: String(r.owner), chart: chartSchema.parse(JSON.parse(String(r.payload))) } : null;
+  }
   async put(owner: string, c: Chart, expected: number | null) {
     if (expected === null) {
       const r = await this.db

@@ -11,10 +11,10 @@ const files: FileStore | undefined = env.BLOB_STORE_ID || env.BLOB_READ_WRITE_TO
     const file = await get(key, { access: "private", useCache: false });
     return file?.statusCode === 200 ? file.stream : null;
   },
-  async put(key, bytes) {
+  async put(key, bytes, contentType = "application/pdf") {
     await put(key, Buffer.from(bytes), {
       access: "private",
-      contentType: "application/pdf",
+      contentType,
       allowOverwrite: true,
     });
   },

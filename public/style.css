@@ -2100,3 +2100,13 @@ dialog::backdrop {
     align-items: stretch;
   }
 }
+.share-link-row {
+  display: flex;
+  gap: 8px;
+  margin: 6px 0 4px;
+}
+.share-link-row input {
+  flex: 1;
+  min-width: 0;
+  font: 13px monospace;
+}

@@ -1,0 +1,135 @@
+/* Public share page (/s/<token>). Uses the tokens from theme.css. */
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: radial-gradient(circle at 50% 0, #2a2540, var(--bg) 60%) var(--bg);
+  color: var(--ink);
+  font-family: var(--body-font);
+  line-height: 1.6;
+}
+.share-page {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 32px 20px 40px;
+}
+.share-brand,
+.share-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.share-brand span {
+  font-family: var(--display-font);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: #f4dec0;
+}
+.share-eyebrow {
+  margin: 32px 0 6px;
+  font-size: 13px;
+  color: var(--amber);
+}
+.share-page h1 {
+  margin: 0;
+  font-family: var(--display-font);
+  font-size: clamp(26px, 6vw, 36px);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.share-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin: 28px 0;
+}
+.share-stats div {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.share-stats dt {
+  font-size: 12px;
+  color: var(--dim);
+}
+.share-stats dd {
+  margin: 4px 0 0;
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--amber);
+}
+.share-stats small {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--dim);
+}
+.share-pillars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 14px;
+}
+.share-pillar {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.share-pillar span {
+  font: 12px monospace;
+  color: var(--dim);
+}
+.share-pillar strong {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.share-pillar em {
+  font-style: normal;
+  font-size: 13px;
+  color: var(--dim);
+}
+.share-bar {
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 4px;
+  background: var(--surface-raised);
+  overflow: hidden;
+}
+.share-bar i {
+  display: block;
+  height: 100%;
+  background: var(--amber);
+}
+.share-note {
+  margin: 28px 0 16px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.share-cta {
+  display: inline-block;
+  padding: 11px 18px;
+  border-radius: 10px;
+  background: var(--amber);
+  color: #1b1626;
+  font-weight: 600;
+  text-decoration: none;
+}
+.share-cta:focus-visible {
+  outline: 2px solid var(--heading);
+  outline-offset: 3px;
+}
+.share-footer {
+  margin-top: 40px;
+  font-size: 12px;
+  color: var(--dim);
+}
+@media (max-width: 420px) {
+  .share-stats dd {
+    font-size: 22px;
+  }
+}

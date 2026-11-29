@@ -66,7 +66,7 @@ const server = createServer(async (req, res) => {
         ? { body: Buffer.concat(body) }
         : {}),
     });
-    const response = new URL(url).pathname.startsWith("/api/")
+    const response = /^\/(api|s)\//.test(new URL(url).pathname)
       ? await api(request, process.env, store, "local-owner", undefined, {
           async get(key: string) {
             try {
@@ -77,7 +77,7 @@ const server = createServer(async (req, res) => {
               return null;
             }
           },
-          async put(key: string, bytes: Uint8Array) {
+          async put(key: string, bytes: Uint8Array, _type?: string) {
             const target = resolve("work/exports", key);
             await mkdir(resolve(target, ".."), { recursive: true });
             await writeFile(target, bytes);

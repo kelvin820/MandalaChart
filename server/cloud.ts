@@ -7,6 +7,7 @@ import { CloudStore, goalAllowance } from "./cloud-store.ts";
 import { modelConfig, type ModelEnv } from "./llm.ts";
 import type { FileStore } from "./files.ts";
 import { generationSchema } from "../src/domain.ts";
+import { isPublicShare } from "./share.ts";
 
 const trialCookie = "__Host-mandala-trial";
 const trialSeconds = 24 * 60 * 60;
@@ -59,6 +60,9 @@ export function cloudHandler(options: Options) {
         ], "write");
         return json({ ok: true });
       }
+      // Public share pages need no account; api() serves them read-only.
+      if (isPublicShare(pathname))
+        return await api(request, env, new CloudStore(db), null, options.generate, options.files);
       const source = request.headers.get("origin");
       if (request.method !== "GET" && source && source !== origin)
         return json({ error: "不允許跨來源操作。" }, 403);

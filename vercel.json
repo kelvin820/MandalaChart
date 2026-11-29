@@ -10,6 +10,8 @@
   "crons": [{ "path": "/api/maintenance", "schedule": "0 20 * * *" }],
   "rewrites": [
     { "source": "/worlds/", "destination": "/worlds/index.html" },
+    { "source": "/s/:token", "destination": "/api/mandala-server?__mandala_path=public/:token" },
+    { "source": "/s/:token/card.jpg", "destination": "/api/mandala-server?__mandala_path=public/:token/card.jpg" },
     { "source": "/api/:path*", "destination": "/api/mandala-server?__mandala_path=:path*" }
   ],
   "headers": [

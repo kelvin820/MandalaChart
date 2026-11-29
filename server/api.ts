@@ -11,6 +11,7 @@ import {
   type Generation,
 } from "../src/domain.ts";
 import { completeStructured, modelConfig, NvidiaGenerationError, type ModelEnv } from "./llm.ts";
+import { isPublicShare, ownerShare, publicShare } from "./share.ts";
 export type Job = {
   requestId: string;
   state: "pending" | "succeeded" | "failed";
@@ -22,6 +23,7 @@ export type Job = {
 export interface Store {
   list(owner: string): Promise<Chart[]>;
   get(owner: string, id: string): Promise<Chart | null>;
+  byShare(token: string): Promise<{ owner: string; chart: Chart } | null>;
   put(owner: string, c: Chart, expected: number | null): Promise<boolean>;
   delete(owner: string, id: string, expected: number): Promise<boolean>;
   job(owner: string, id: string): Promise<Job | null>;
@@ -61,6 +63,13 @@ export async function api(
 ) {
   const url = new URL(request.url),
     path = url.pathname;
+  if (isPublicShare(path)) {
+    try {
+      return await publicShare(request, store, files);
+    } catch {
+      return json({ error: "服務暫時無法完成操作，請稍後重試。" }, 500);
+    }
+  }
   if (!owner) return json({ error: "請先登入後再使用。" }, 401);
   const origin = request.headers.get("Origin");
   if (request.method !== "GET" && origin && origin !== url.origin)
@@ -118,6 +127,8 @@ export async function api(
       const now = new Date().toISOString(),
         c = validProgress({
           ...body.chart,
+          // Only the share endpoints change sharing; imports and edits cannot set a token.
+          share: existing?.share,
           revision: body.expected === null ? 0 : body.expected + 1,
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
@@ -126,6 +137,8 @@ export async function api(
         return json({ error: "內容已更新，請重新載入。" }, 409);
       return json({ chart: c });
     }
+    const shared = await ownerShare(request, store, owner, files);
+    if (shared) return shared;
     const chartMatch = path.match(/^\/api\/charts\/([a-f0-9-]+)$/);
     if (chartMatch) {
       const id = z.string().uuid().parse(chartMatch[1]);

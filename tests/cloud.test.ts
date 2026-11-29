@@ -204,3 +204,36 @@ test("Vercel rules: private charts, free goals, guest trial and signed one-time 
   await event("order.paid", order);
   assert.deepEqual(await allowance("member-a"), { total: 3, used: 4, remaining: 0 });
 });
+
+test("Vercel 公開分享：會員建立連結，未登入訪客可讀，停止後失效", async (t) => {
+  const db = createClient({ url: ":memory:" });
+  t.after(() => db.close());
+  for (const path of ["drizzle/0000_mandala.sql", "drizzle/vercel.sql"])
+    await db.executeMultiple(await readFile(path, "utf8"));
+  const origin = "https://mandala.example";
+  const app = cloudHandler({
+    db, origin, trialSecret: "secret-used-only-for-the-share-test",
+    env: {},
+    members: {
+      publishableKey: "pk_test_fake",
+      identity: async (request) => {
+        const user = request.headers.get("x-test-user");
+        return user ? { id: user } : null;
+      },
+    },
+  });
+  const member = { "x-test-user": "member-1", origin, "Content-Type": "application/json" };
+  const chart = demoChart();
+  assert.equal((await app(new Request(origin + "/api/charts", {
+    method: "PUT", headers: member, body: JSON.stringify({ chart, expected: null }),
+  }))).status, 200);
+  // Rewritten by vercel.json from /s/<token>.
+  assert.equal((await app(new Request(origin + `/api/charts/${chart.id}/share`, { method: "POST" }))).status, 401);
+  const created = await app(new Request(origin + `/api/charts/${chart.id}/share`, { method: "POST", headers: member }));
+  const { token } = ((await created.json()) as any).chart.share;
+  const page = await app(new Request(origin + `/api/public/${token}`));
+  assert.equal(page.status, 200);
+  assert.ok((await page.text()).includes(chart.goal));
+  await app(new Request(origin + `/api/charts/${chart.id}/share`, { method: "DELETE", headers: member }));
+  assert.equal((await app(new Request(origin + `/api/public/${token}`))).status, 404);
+});

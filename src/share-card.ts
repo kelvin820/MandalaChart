@@ -122,3 +122,75 @@ export async function drawShareCard(s: ShareSummary): Promise<Blob> {
     canvas.toBlob((blob) => (blob ? resolve(blob) : reject(Error("無法產生分享卡。"))), "image/png"),
   );
 }
+
+/** The 1200×630 link-preview image (Open Graph) for a public share page, as JPEG. */
+export async function drawOgCard(s: ShareSummary): Promise<Blob> {
+  const w = 1200,
+    h = 630,
+    pad = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+  const glow = ctx.createRadialGradient(320, 120, 40, 320, 120, 900);
+  glow.addColorStop(0, "#2a2540");
+  glow.addColorStop(1, bg);
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, w, h);
+  ctx.textBaseline = "top";
+
+  const mark = await loadImage("/brand/dayday-mark.png");
+  if (mark) ctx.drawImage(mark, pad, 52, 48, 48);
+  ctx.fillStyle = gold;
+  ctx.font = font(600, 26);
+  ctx.fillText("願いの曼陀羅 · 我的進度", pad + (mark ? 62 : 0), 62);
+
+  const left = 560;
+  ctx.fillStyle = ink;
+  ctx.font = font(700, 50);
+  const goal = wrap(ctx, s.goal, left - pad, 4);
+  goal.forEach((line, i) => ctx.fillText(line, pad, 140 + i * 66));
+
+  const stats: [string, string][] = [
+    [`${s.done}/${s.total || 64}`, "行動完成"],
+    [String(s.week), "近 7 天打卡"],
+    [`${s.streak} 天`, "連續打卡"],
+  ];
+  stats.forEach(([value, label], i) => {
+    const x = pad + i * 168;
+    ctx.fillStyle = gold;
+    ctx.font = font(700, 44);
+    ctx.fillText(value, x, 460);
+    ctx.fillStyle = dim;
+    ctx.font = font(400, 22);
+    ctx.fillText(label, x, 516);
+  });
+
+  const x0 = 640,
+    barW = w - pad - x0,
+    rowH = (h - 2 * 70) / 8;
+  s.pillars.forEach((p, i) => {
+    const top = 70 + i * rowH;
+    ctx.fillStyle = ink;
+    ctx.font = font(500, 22);
+    ctx.fillText(wrap(ctx, `0${i + 1}  ${p.title}`, barW - 70, 1)[0] ?? "", x0, top);
+    ctx.fillStyle = dim;
+    ctx.textAlign = "right";
+    ctx.fillText(p.total ? `${p.done}/${p.total}` : "—", w - pad, top);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#2b2838";
+    ctx.beginPath();
+    ctx.roundRect(x0, top + 32, barW, 8, 4);
+    ctx.fill();
+    if (p.total && p.done) {
+      ctx.fillStyle = gold;
+      ctx.beginPath();
+      ctx.roundRect(x0, top + 32, Math.max(8, (barW * p.done) / p.total), 8, 4);
+      ctx.fill();
+    }
+  });
+
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(Error("無法產生預覽圖。"))), "image/jpeg", 0.86),
+  );
+}
