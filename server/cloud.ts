@@ -3,7 +3,7 @@ import type { Client } from "@libsql/client";
 import { z } from "zod";
 import { ApiProblem, api, json } from "./api.ts";
 import { billingConfig, checkout, paymentStatus, polarWebhook, type BillingEnv } from "./billing.ts";
-import { CloudStore, goalAllowance } from "./cloud-store.ts";
+import { CloudStore, dailyGenerationLimit, goalAllowance } from "./cloud-store.ts";
 import { modelConfig, type ModelEnv } from "./llm.ts";
 import type { FileStore } from "./files.ts";
 import { generationSchema } from "../src/domain.ts";
@@ -66,6 +66,9 @@ export function cloudHandler(options: Options) {
       const source = request.headers.get("origin");
       if (request.method !== "GET" && source && source !== origin)
         return json({ error: "不允許跨來源操作。" }, 403);
+      const dailyGenerations = dailyGenerationLimit(
+        (env as { MANDALA_DAILY_GENERATION_LIMIT?: string }).MANDALA_DAILY_GENERATION_LIMIT,
+      );
       const member = await members?.identity(request);
       const visitor = member ? null : trialId(request, trialSecret);
       if (pathname === "/api/config" && request.method === "GET") {
@@ -103,6 +106,7 @@ export function cloudHandler(options: Options) {
           const store = new CloudStore(db, {
             trialNetwork: digest(trialSecret, "network:" + ip),
             dailyTrialLimit: members ? undefined : publicDailyTrials,
+            dailyGenerations,
           });
           return await api(request, env, store, "trial:" + visitor, options.generate);
         }
@@ -116,7 +120,10 @@ export function cloudHandler(options: Options) {
         const id = z.uuid().safeParse(searchParams.get("id"));
         return id.success ? await paymentStatus(db, member.id, id.data) : json({ error: "訂單無效。" }, 400);
       }
-      const store = new CloudStore(db, { newGoal: generation?.operation === "create" ? generation.requestId : undefined });
+      const store = new CloudStore(db, {
+        newGoal: generation?.operation === "create" ? generation.requestId : undefined,
+        dailyGenerations,
+      });
       if (generation && generation.operation !== "create") {
         const chart = generation.chartId ? await store.get(member.id, generation.chartId) : null;
         if (!chart || chart.goal !== generation.goal)

@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createClient } from "@libsql/client";
 import { Webhook } from "standardwebhooks";
 import { cloudHandler } from "../server/cloud.ts";
+import { dailyGenerationLimit, DEFAULT_DAILY_GENERATIONS } from "../server/cloud-store.ts";
 import { demoChart } from "../src/demo.ts";
 import { makePrompt } from "../src/domain.ts";
 
@@ -236,4 +237,53 @@ test("Vercel 公開分享：會員建立連結，未登入訪客可讀，停止�
   assert.ok((await page.text()).includes(chart.goal));
   await app(new Request(origin + `/api/charts/${chart.id}/share`, { method: "DELETE", headers: member }));
   assert.equal((await app(new Request(origin + `/api/public/${token}`))).status, 404);
+});
+
+test("每日生成總量上限：會員與訪客合計，達上限後不再呼叫 AI", async (t) => {
+  assert.equal(dailyGenerationLimit(undefined), DEFAULT_DAILY_GENERATIONS);
+  assert.equal(dailyGenerationLimit("50"), 50);
+  assert.equal(dailyGenerationLimit("-3"), DEFAULT_DAILY_GENERATIONS);
+  assert.equal(dailyGenerationLimit("OFF"), undefined);
+
+  const db = createClient({ url: ":memory:" });
+  t.after(() => db.close());
+  for (const path of ["drizzle/0000_mandala.sql", "drizzle/vercel.sql"])
+    await db.executeMultiple(await readFile(path, "utf8"));
+  const origin = "https://mandala.example";
+  let modelCalls = 0;
+  const app = cloudHandler({
+    db, origin, trialSecret: "secret-used-only-for-the-budget-test",
+    env: { NVIDIA_API_KEY: "fake-key", MANDALA_DAILY_GENERATION_LIMIT: "3" } as any,
+    members: {
+      publishableKey: "pk_test_fake",
+      identity: async (request) => {
+        const user = request.headers.get("x-test-user");
+        return user ? { id: user } : null;
+      },
+    },
+    generate: async () => {
+      modelCalls++;
+      const { subGoals, expansions } = demoChart();
+      return { subGoals, branches: Object.values(expansions).map((actions) => ({ actions })) };
+    },
+  });
+  const generate = (user: string) => {
+    const chart = demoChart();
+    return app(new Request(origin + "/api/generations", {
+      method: "POST",
+      headers: { "x-test-user": user, origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ requestId: chart.id, operation: "create", full: true, goal: chart.goal, ...makePrompt("create", chart) }),
+    }));
+  };
+  // One old generation (outside 24 h) and one guest trial today.
+  await db.batch([
+    { sql: "INSERT INTO mandala_generations (id,owner,created_at,payload) VALUES (?,?,?,?)", args: [crypto.randomUUID(), "old", Date.now() - 2 * 86_400_000, "{}"] },
+    { sql: "INSERT INTO mandala_trial_jobs VALUES (?,?,?,?,?,?)", args: [crypto.randomUUID(), "guest", "net", Date.now(), "succeeded", null] },
+  ], "write");
+  assert.equal((await generate("member-a")).status, 200);
+  assert.equal((await generate("member-b")).status, 200);
+  const blocked = await generate("member-c");
+  assert.equal(blocked.status, 429);
+  assert.equal(((await blocked.json()) as any).code, "DAILY_BUDGET");
+  assert.equal(modelCalls, 2);
 });

@@ -15,26 +15,31 @@
     "db:generate": "drizzle-kit generate --name mandala"
   },
   "dependencies": {
-    "@ai-sdk/openai": "latest",
+    "@ai-sdk/openai": "^4.0.115",
     "@clerk/backend": "^3.29.0",
     "@clerk/clerk-js": "^6.43.1",
     "@clerk/localizations": "^4.24.8",
     "@libsql/client": "^0.18.0",
     "@vercel/blob": "^2.9.0",
-    "ai": "latest",
+    "ai": "^7.0.170",
     "drizzle-orm": "^0.45.4",
     "pdf-lib": "^1.17.1",
     "standardwebhooks": "^1.1.1",
     "three": "0.187.0",
-    "zod": "latest"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "latest",
-    "@types/node": "latest",
+    "@cloudflare/workers-types": "^5.20261112.1",
+    "@types/node": "^26.6.6",
     "drizzle-kit": "^0.31.11",
-    "esbuild": "latest",
+    "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "prettier": "^3.10.1",
-    "typescript": "latest"
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "@vercel/cli-config": {
+      "zod": "^4.6.7"
+    }
   }
 }

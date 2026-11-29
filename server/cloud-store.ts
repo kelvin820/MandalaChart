@@ -7,7 +7,31 @@ type Database = Pick<Client | Transaction, "execute">;
 export const FREE_GOALS = 3;
 const minute = 60_000;
 const day = 24 * 60 * minute;
-type StoreOptions = { newGoal?: string; trialNetwork?: string; dailyTrialLimit?: number };
+type StoreOptions = {
+  newGoal?: string;
+  trialNetwork?: string;
+  dailyTrialLimit?: number;
+  /** Site-wide cap on new AI generations (members and guests) per 24 hours. */
+  dailyGenerations?: number;
+};
+export const DEFAULT_DAILY_GENERATIONS = 200;
+
+/** Reads MANDALA_DAILY_GENERATION_LIMIT: a positive whole number, "off" to disable, or the default. */
+export function dailyGenerationLimit(value: string | undefined) {
+  if (value?.trim().toLowerCase() === "off") return undefined;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : DEFAULT_DAILY_GENERATIONS;
+}
+
+async function generationsToday(db: Database, now: number) {
+  const { rows } = await db.execute({
+    sql: `SELECT
+      (SELECT COUNT(*) FROM mandala_generations WHERE created_at>?) +
+      (SELECT COUNT(*) FROM mandala_trial_jobs WHERE created_at>?) AS total`,
+    args: [now - day, now - day],
+  });
+  return Number(rows[0].total);
+}
 
 function asD1(db: Database) {
   return {
@@ -94,6 +118,10 @@ export class CloudStore extends D1Store {
   }
 
   override async reserve(owner: string, job: Job) {
+    // Only new generations count; retries of a known request never reach reserve().
+    const budget = this.options.dailyGenerations;
+    if (budget !== undefined && (await generationsToday(this.client, Date.now())) >= budget)
+      throw new ApiProblem("今天的 AI 生成總量已達上限，請明天再試。已儲存的目標不受影響。", 429, "DAILY_BUDGET");
     const network = this.options.trialNetwork;
     if (network) {
       const now = Date.now();

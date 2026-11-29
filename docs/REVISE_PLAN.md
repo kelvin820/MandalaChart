@@ -82,6 +82,6 @@
 
 ## 維運雜項
 
-- `package.json` 中 `"latest"` 依賴鎖定版本。
-- 根目錄 `*-deploy.tar.gz` 移出或加入 `.gitignore`。
-- Vercel 設定每日總生成預算上限。
+- ✅ `package.json` 中 `"latest"` 依賴改為目前安裝版本的 `^` 範圍；以 `overrides` 把 `@vercel/blob` 間接依賴的舊 zod 升到 4.6.7，`npm audit --omit=dev` 為 0。
+- ✅ `.gitignore` 加入 `*-deploy.tar.gz`。這些封存檔位在外層 `MandalaChart/` 資料夾（另一個沒有 commit 的本機 git），從未進入 GitHub，檔案本身未刪除。
+- ✅ 每日 AI 生成總量上限：會員與訪客合計，過去 24 小時達上限後回 429（`DAILY_BUDGET`），不再呼叫模型；重試既有生成不受影響。用 `MANDALA_DAILY_GENERATION_LIMIT` 設定，未設定時預設 200，設為 `off` 可關閉。
