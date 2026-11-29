@@ -22,6 +22,9 @@ function memoryFiles() {
     async put(key, bytes, type) {
       saved.set(key, { bytes, type });
     },
+    async delete(key) {
+      saved.delete(key);
+    },
   };
   return { files, saved };
 }
@@ -113,6 +116,43 @@ test("公開分享預覽圖：只收 JPEG，上傳後出現在 og:image 並可�
   const html = await (await api(req(`/s/${token}`), {}, store, null, undefined, files)).text();
   assert.match(html, new RegExp(`property="og:image" content="${origin}/s/${token}/card\\.jpg\\?v=\\d+"`));
   assert.match(html, /summary_large_image/);
+});
+
+test("公開分享預覽圖：停止分享或刪除表格時一併刪除，刪除失敗也不影響停止分享", async () => {
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const share = async (store: ReturnType<typeof fixture>, id: string, files: FileStore) => {
+    const token = ((await (await api(req(`/api/charts/${id}/share`, "POST"), {}, store, "owner")).json()) as any).chart.share.token;
+    const up = await api(req(`/api/charts/${id}/share/card`, "PUT", jpeg, { "Content-Type": "image/jpeg" }), {}, store, "owner", undefined, files);
+    assert.equal(up.status, 200);
+    return token as string;
+  };
+
+  // Stopping the share removes the image.
+  const { store, chart } = await setup();
+  const { files, saved } = memoryFiles();
+  const token = await share(store, chart.id, files);
+  assert.ok(saved.has(`shares/${token}.jpg`));
+  const stopped = await api(req(`/api/charts/${chart.id}/share`, "DELETE"), {}, store, "owner", undefined, files);
+  assert.equal(stopped.status, 200);
+  assert.ok(!saved.has(`shares/${token}.jpg`));
+
+  // Deleting a shared chart removes the image too.
+  const again = await share(store, chart.id, files);
+  const current = ((await (await api(req(`/api/charts/${chart.id}`), {}, store, "owner")).json()) as any).chart;
+  const gone = await api(req(`/api/charts/${chart.id}?revision=${current.revision}`, "DELETE"), {}, store, "owner", undefined, files);
+  assert.equal(gone.status, 200);
+  assert.ok(!saved.has(`shares/${again}.jpg`));
+
+  // A storage failure does not block stopping the share.
+  const other = await setup();
+  const broken = memoryFiles();
+  const t = await share(other.store, other.chart.id, broken.files);
+  broken.files.delete = async () => {
+    throw Error("blob down");
+  };
+  const res = await api(req(`/api/charts/${other.chart.id}/share`, "DELETE"), {}, other.store, "owner", undefined, broken.files);
+  assert.equal(res.status, 200);
+  assert.equal((await api(req(`/s/${t}`), {}, other.store, null)).status, 404);
 });
 
 test("公開分享：代碼格式不符或不支援的方法不會查詢資料", async () => {

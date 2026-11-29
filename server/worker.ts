@@ -27,6 +27,9 @@ export default {
                   httpMetadata: { contentType },
                 });
               },
+              async delete(key: string) {
+                await env.BUCKET!.delete(key);
+              },
             }
           : undefined,
       );

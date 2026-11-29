@@ -11,7 +11,7 @@ import {
   type Generation,
 } from "../src/domain.ts";
 import { completeStructured, modelConfig, NvidiaGenerationError, type ModelEnv } from "./llm.ts";
-import { isPublicShare, ownerShare, publicShare } from "./share.ts";
+import { dropShareCard, isPublicShare, ownerShare, publicShare } from "./share.ts";
 export type Job = {
   requestId: string;
   state: "pending" | "succeeded" | "failed";
@@ -152,9 +152,11 @@ export async function api(
           .int()
           .nonnegative()
           .parse(url.searchParams.get("revision"));
-        return (await store.delete(owner, id, rev))
-          ? json({ ok: true })
-          : json({ error: "內容已更新或已刪除，請重新載入。" }, 409);
+        const existing = await store.get(owner, id);
+        if (!(await store.delete(owner, id, rev)))
+          return json({ error: "內容已更新或已刪除，請重新載入。" }, 409);
+        if (existing) await dropShareCard(existing, files);
+        return json({ ok: true });
       }
     }
     const jobMatch = path.match(/^\/api\/generations\/([a-f0-9-]+)$/);

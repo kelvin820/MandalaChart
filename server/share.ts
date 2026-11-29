@@ -19,6 +19,16 @@ export function newShareToken() {
 
 const cardKey = (token: string) => `shares/${token}.jpg`;
 
+/** Deletes a stopped share's preview image. Best effort: the link is already dead without it. */
+export async function dropShareCard(chart: Chart, files?: FileStore) {
+  if (!chart.share?.card || !files) return;
+  try {
+    await files.delete(cardKey(chart.share.token));
+  } catch {
+    // An orphaned image is unreachable once the token is gone; never fail the request over it.
+  }
+}
+
 /** The calendar date shown on a public page; most viewers are in Taiwan. */
 function taipeiDate(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", {
@@ -160,7 +170,9 @@ export async function ownerShare(request: Request, store: Store, owner: string, 
     if (request.method === "DELETE") {
       if (!chart.share) return json({ chart });
       const { share: _removed, ...rest } = chart;
-      return save(rest);
+      const response = await save(rest);
+      if (response.ok) await dropShareCard(chart, files);
+      return response;
     }
     return json({ error: "不支援這個操作。" }, 405);
   }

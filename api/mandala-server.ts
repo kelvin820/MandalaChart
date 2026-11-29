@@ -1,6 +1,6 @@
 import { createClient } from "@libsql/client/web";
 import { createClerkClient } from "@clerk/backend";
-import { get, put } from "@vercel/blob";
+import { del, get, put } from "@vercel/blob";
 import { cloudHandler } from "../server/cloud.ts";
 import { json } from "../server/api.ts";
 import type { FileStore } from "../server/files.ts";
@@ -17,6 +17,9 @@ const files: FileStore | undefined = env.BLOB_STORE_ID || env.BLOB_READ_WRITE_TO
       contentType,
       allowOverwrite: true,
     });
+  },
+  async delete(key) {
+    await del(key);
   },
 } : undefined;
 

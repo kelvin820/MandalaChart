@@ -41,6 +41,9 @@ function fileStore() {
     async put(key: string, value: Uint8Array) {
       data.set(key, value);
     },
+    async delete(key: string) {
+      data.delete(key);
+    },
   } satisfies FileStore & { data: Map<string, Uint8Array> };
 }
 test("JSON 與 SVG 為真實 HTTPS 附件回應，包含完整中文與可還原資料", async () => {

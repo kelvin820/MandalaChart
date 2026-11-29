@@ -4,6 +4,8 @@ import type { Chart } from "../src/domain.ts";
 export interface FileStore {
   get(key: string): Promise<Uint8Array | ReadableStream<Uint8Array> | null>;
   put(key: string, bytes: Uint8Array, contentType?: string): Promise<void>;
+  /** Removes a stored file. Missing files are not an error. */
+  delete(key: string): Promise<void>;
 }
 export function attachment(body: BodyInit, type: string, name: string) {
   return new Response(body, {

@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, mkdirSync } from "node:fs";
@@ -81,6 +81,9 @@ const server = createServer(async (req, res) => {
             const target = resolve("work/exports", key);
             await mkdir(resolve(target, ".."), { recursive: true });
             await writeFile(target, bytes);
+          },
+          async delete(key: string) {
+            await rm(resolve("work/exports", key), { force: true });
           },
         })
       : await worker.fetch(request, {});
