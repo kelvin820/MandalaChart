@@ -70,7 +70,7 @@ function disposeObjects(group) {
 
 export function mountStage(
   canvas,
-  { pillars, onPillar, onUnavailable, onDelivery, onLabels, onHover } = {},
+  { pillars, onPillar, onUnavailable, onDelivery, onLabels, onHover, lowPower = false } = {},
 ) {
   const hero = !pillars;
   const gl = canvas.getContext("webgl2", {
@@ -86,7 +86,10 @@ export function mountStage(
     alpha: true,
     antialias: true,
   });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  // Battery saving: 1x resolution, no shadows, at most 30 frames a second.
+  let saving = lowPower;
+  const pixelRatio = () => (saving ? 1 : Math.min(devicePixelRatio, 1.5));
+  renderer.setPixelRatio(pixelRatio());
   renderer.setClearColor(0x000000, 0);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.42;
@@ -99,7 +102,7 @@ export function mountStage(
   scene.add(ambient);
   const key = new THREE.DirectionalLight(0xffd5a0, 3.25);
   key.position.set(-6, 9, 4);
-  key.castShadow = true;
+  key.castShadow = !saving;
   key.shadow.mapSize.set(1024, 1024);
   Object.assign(key.shadow.camera, {
     left: -7,
@@ -157,6 +160,7 @@ export function mountStage(
   let disposed = false;
   const start = performance.now();
   let last = start;
+  let drawn = 0;
   let timeOfDay = "night";
   let night = 1;
   let focus;
@@ -188,12 +192,19 @@ export function mountStage(
   }
 
   function requestRender() {
-    if (shown && !disposed && !frame) frame = requestAnimationFrame(render);
+    if (shown && !document.hidden && !disposed && !frame) frame = requestAnimationFrame(render);
   }
+  const visibility = () => requestRender();
+  document.addEventListener("visibilitychange", visibility);
 
   function render(now) {
     frame = 0;
-    if (!shown || disposed) return;
+    if (!shown || disposed || document.hidden) return;
+    if (saving && now - drawn < 32) {
+      requestRender();
+      return;
+    }
+    drawn = now;
     const elapsed = (now - start) / 1000;
     const motion = !reducedMotion.matches;
     const delta = Math.min(0.06, (now - last) / 1000);
@@ -329,6 +340,7 @@ export function mountStage(
     resizeObserver.disconnect();
     intersection.disconnect();
     reducedMotion.removeEventListener("change", requestRender);
+    document.removeEventListener("visibilitychange", visibility);
     canvas.removeEventListener("pointerdown", down);
     canvas.removeEventListener("pointerup", up);
     canvas.removeEventListener("pointermove", hover);
@@ -373,6 +385,13 @@ export function mountStage(
         ? target.clone().add(new THREE.Vector3(6.8, 7.8, 8.5))
         : new THREE.Vector3(...view.eye);
       focus = { eye, target };
+      requestRender();
+    },
+    setLowPower(value) {
+      saving = !!value;
+      key.castShadow = !saving;
+      renderer.setPixelRatio(pixelRatio());
+      resize();
       requestRender();
     },
     setAuto(value) {

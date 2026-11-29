@@ -77,3 +77,36 @@ self.addEventListener("fetch", (event) => {
     }),
   );
 });
+
+// Daily reminder from the server. Shows nothing when the payload is missing or broken.
+self.addEventListener("push", (event) => {
+  let data = null;
+  try {
+    data = event.data?.json() ?? null;
+  } catch {
+    data = null;
+  }
+  if (!data?.title) return;
+  event.waitUntil(
+    self.registration.showNotification(String(data.title).slice(0, 80), {
+      body: String(data.body ?? "").slice(0, 300),
+      icon: "/icons/icon-192.png",
+      badge: "/icons/icon-192.png",
+      tag: "mandala-daily",
+      data: { url: typeof data.url === "string" && data.url.startsWith("/") ? data.url : "/?app=today" },
+    }),
+  );
+});
+
+// Tapping the reminder opens the app on today's actions, reusing an open window.
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = new URL(event.notification.data?.url ?? "/?app=today", location.origin).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+      const open = windows.find((w) => new URL(w.url).origin === location.origin);
+      if (open) return open.navigate(target).then((w) => (w ?? open).focus());
+      return self.clients.openWindow(target);
+    }),
+  );
+});

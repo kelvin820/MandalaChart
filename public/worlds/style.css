@@ -535,6 +535,13 @@ dialog::backdrop {
   background: #ead4a6;
   color: #252436;
 }
+#powerSave[aria-pressed="true"] {
+  border-color: #ead4a6;
+  color: #ead4a6;
+}
+#powerSave[aria-pressed="true"]::before {
+  content: "🔋 ";
+}
 .delivery-status {
   position: absolute;
   bottom: 79px;

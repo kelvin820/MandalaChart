@@ -557,6 +557,31 @@ $("#daylight").addEventListener("click", (event) => {
   stage?.setTime(button.dataset.time);
 });
 $("#islandOverview").onclick = () => stage?.focusIsland(-1);
+// Battery saving: remembered per device; on by default for phones and Data Saver.
+const powerKey = "mandala-island-power-save";
+function defaultPowerSave() {
+  try {
+    const saved = localStorage.getItem(powerKey);
+    if (saved !== null) return saved === "1";
+  } catch {
+    // Storage blocked: fall back to the device guess.
+  }
+  return navigator.connection?.saveData === true || matchMedia("(pointer: coarse) and (max-width: 820px)").matches;
+}
+let powerSave = defaultPowerSave();
+function syncPowerSave() {
+  $("#powerSave").setAttribute("aria-pressed", String(powerSave));
+  stage?.setLowPower(powerSave);
+}
+$("#powerSave").onclick = () => {
+  powerSave = !powerSave;
+  try {
+    localStorage.setItem(powerKey, powerSave ? "1" : "0");
+  } catch {
+    // Not remembered, still applied.
+  }
+  syncPowerSave();
+};
 function setGoalList(open) {
   const list = $("#goalList");
   const button = $("#toggleGoals");
@@ -601,7 +626,9 @@ function startWorld() {
         $("#delivery").textContent = message;
       },
       onUnavailable: unavailable,
+      lowPower: powerSave,
     });
+    syncPowerSave();
     document.querySelector(`#daylight [data-time="${clockTime()}"]`)?.click();
   } catch (error) {
     console.warn("Mandala scene could not start", error);

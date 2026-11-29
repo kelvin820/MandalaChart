@@ -52,6 +52,7 @@ import {
   saveSnapshot,
   withPending,
 } from "./checkins-client.ts";
+import { disableReminders, enableReminders, reminderState, type ReminderState } from "./push-client.ts";
 const $ = <T extends HTMLElement = HTMLElement>(s: string) =>
   document.querySelector<T>(s)!;
 const app = $("#app"),
@@ -101,6 +102,20 @@ let checkingPurchase = false;
 const guest = () => !!cloud && !cloud.signedIn;
 /** Set while the app runs from the offline snapshot. */
 let offlineOwner: string | null = null;
+/** Daily reminder switch: only for signed-in members when the server has push keys. */
+let pushKey: string | null = null;
+let reminder: ReminderState | null = null;
+async function refreshReminder() {
+  pushKey = null;
+  reminder = null;
+  if (!cloud?.signedIn || offlineOwner) return;
+  try {
+    pushKey = (await api<{ publicKey: string | null }>("/api/push")).publicKey;
+    if (pushKey) reminder = await reminderState();
+  } catch {
+    pushKey = null;
+  }
+}
 const ownerKey = () => offlineOwner ?? (cloud ? accountUserId : "local");
 
 function readCheckoutDraft() {
@@ -180,7 +195,12 @@ async function bindAccount(key: string) {
   clerk.addListener(({ user }) => {
     const id = user?.id ?? null;
     if (id === accountUserId) return;
-    if (accountUserId) clearOffline();
+    if (accountUserId) {
+      clearOffline();
+      // The previous account's reminders must not reach the next person on this device;
+      // the server drops the dead subscription on its next send.
+      void disableReminders(async () => undefined).catch(() => undefined);
+    }
     accountUserId = id;
     sessionStorage.removeItem("mandala-pending");
     pending = null;
@@ -234,6 +254,8 @@ async function load() {
       charts = charts.map((c) => withPending(owner, synced.find((s) => s.id === c.id) ?? c));
       saveSnapshot(owner, charts);
     }
+    await refreshReminder();
+    if (revision !== loadRevision) return;
     connection.dataset.state = ready ? "ready" : "pending";
     connection.textContent = ready
       ? config.provider === "nvidia" ? "NVIDIA AI 已設定" : "AI 已設定"
@@ -534,7 +556,18 @@ function todayPanel(c: Chart) {
   return `<section class="today-panel" aria-labelledby="todayTitle">
     <div class="today-heading"><h2 id="todayTitle" tabindex="-1">今天先做這幾件</h2><span>${today}</span></div>
     ${body}
+    ${reminderRow()}
   </section>`;
+}
+function reminderRow() {
+  if (!pushKey || !reminder || reminder === "unsupported") return "";
+  const text = {
+    on: '<span>🔔 每晚提醒已開啟（台灣時間約 20:00，今天打過卡就不打擾）</span><button type="button" data-action="reminderOff">關閉</button>',
+    off: '<span>想要每晚收到「今天的 3 件事」嗎？</span><button type="button" data-action="reminderOn">🔔 開啟每晚提醒</button>',
+    blocked: "<span>通知已被瀏覽器封鎖。要收到提醒，請在瀏覽器的網站設定中允許通知。</span>",
+    install: "<span>在 iPhone / iPad 上，先用分享選單「加入主畫面」，再從主畫面開啟，就能開啟每晚提醒。</span>",
+  }[reminder];
+  return `<div class="reminder-row">${text}</div>`;
 }
 function reviewPanel(c: Chart) {
   const r = weeklyReview(c, localDate());
@@ -1976,6 +2009,28 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     await saveChart(c);
     renderChart();
     toast("已確認這些內容仍適用。");
+    return;
+  }
+  if (action === "reminderOn" || action === "reminderOff") {
+    button.setAttribute("disabled", "");
+    try {
+      reminder =
+        action === "reminderOn"
+          ? await enableReminders(pushKey!, (body) => api("/api/push", { method: "POST", body: JSON.stringify(body) }))
+          : await disableReminders((body) => api("/api/push", { method: "DELETE", body: JSON.stringify(body) }));
+      renderChart();
+      toast(
+        reminder === "on"
+          ? "已開啟每晚提醒。"
+          : reminder === "blocked"
+            ? "通知被封鎖了，可在瀏覽器設定中重新允許。"
+            : "已關閉這台裝置的提醒。",
+      );
+    } catch {
+      toast("目前無法變更提醒，請稍後再試。");
+    } finally {
+      button.removeAttribute("disabled");
+    }
     return;
   }
   if (action === "checkin") {

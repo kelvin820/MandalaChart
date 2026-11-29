@@ -8,6 +8,7 @@ import { modelConfig, type ModelEnv } from "./llm.ts";
 import type { FileStore } from "./files.ts";
 import { generationSchema } from "../src/domain.ts";
 import { isPublicShare } from "./share.ts";
+import { memberPush, sendReminders } from "./push.ts";
 
 const trialCookie = "__Host-mandala-trial";
 const trialSeconds = 24 * 60 * 60;
@@ -59,6 +60,12 @@ export function cloudHandler(options: Options) {
           { sql: "UPDATE mandala_trial_jobs SET payload=NULL WHERE created_at<=? AND payload IS NOT NULL", args: [Date.now() - 900_000] },
         ], "write");
         return json({ ok: true });
+      }
+      if (pathname === "/api/reminders" && request.method === "GET") {
+        const secret = (env as { CRON_SECRET?: string }).CRON_SECRET;
+        if (!secret || request.headers.get("authorization") !== "Bearer " + secret)
+          return json({ error: "Unauthorised" }, 401);
+        return json(await sendReminders(db, env as Record<string, string | undefined>));
       }
       // Public share pages need no account; api() serves them read-only.
       if (isPublicShare(pathname))
@@ -112,6 +119,8 @@ export function cloudHandler(options: Options) {
         }
         return json({ error: members ? "請登入後繼續。" : "公開試用版不提供此操作。", code: "SIGN_IN" }, 401);
       }
+      const push = await memberPush(request, db, member.id, env as Record<string, string | undefined>);
+      if (push) return push;
       if (pathname === "/api/billing/checkout" && request.method === "POST") {
         if (!billing) return json({ error: "付款尚未開放。" }, 503);
         return await checkout(db, member.id, origin, billing, member.email);
