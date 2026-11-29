@@ -28,6 +28,21 @@ await Promise.all([
     chunkNames: "assets/[name]-[hash]",
   }),
 ]);
+// Each release gets its own offline cache: the service worker version is a hash of the client files.
+{
+  const { createHash } = await import("node:crypto");
+  const hash = createHash("sha256");
+  async function walk(dir) {
+    for (const f of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      const path = join(dir, f.name);
+      if (f.isDirectory()) await walk(path);
+      else if (f.name !== "sw.js") hash.update(path).update(await readFile(path));
+    }
+  }
+  await walk("dist/client");
+  const sw = await readFile("dist/client/sw.js", "utf8");
+  await writeFile("dist/client/sw.js", sw.replace(`"__BUILD__"`, JSON.stringify(hash.digest("hex").slice(0, 12))));
+}
 if (vercel) {
   await build({ ...clientOptions, entryPoints: ["src/account-client.ts"], outfile: "dist/client/account.js" });
   const key = process.env.CLERK_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
@@ -75,6 +90,7 @@ async function collect(dir, prefix = "") {
           ".svg": "image/svg+xml",
           ".woff2": "font/woff2",
           ".png": "image/png",
+          ".webmanifest": "application/manifest+json",
         }[extension] ?? "text/plain; charset=utf-8";
       files[relative] = { body, type, ...(base64 ? { base64 } : {}) };
     }

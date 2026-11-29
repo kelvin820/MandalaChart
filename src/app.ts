@@ -28,6 +28,9 @@ import {
   goalSpan,
   isComplete,
   periodRhythm,
+  applyCheckins,
+  checkinOps,
+  type CheckinOp,
   type Frequency,
   type Chart,
   type Context,
@@ -39,6 +42,16 @@ import {
 import { demoChart } from "./demo.ts";
 import { drawOgCard, drawShareCard } from "./share-card.ts";
 import { accountClient, accountHeaders, readTrial, storeTrial } from "./cloud-client.ts";
+import {
+  clearOffline,
+  enqueue,
+  flush,
+  isNetworkError,
+  pendingCount,
+  readSnapshot,
+  saveSnapshot,
+  withPending,
+} from "./checkins-client.ts";
 const $ = <T extends HTMLElement = HTMLElement>(s: string) =>
   document.querySelector<T>(s)!;
 const app = $("#app"),
@@ -86,6 +99,9 @@ let accountUserId: string | null = null;
 let loadRevision = 0;
 let checkingPurchase = false;
 const guest = () => !!cloud && !cloud.signedIn;
+/** Set while the app runs from the offline snapshot. */
+let offlineOwner: string | null = null;
+const ownerKey = () => offlineOwner ?? (cloud ? accountUserId : "local");
 
 function readCheckoutDraft() {
   const value = sessionStorage.getItem("mandala-checkout-draft");
@@ -164,6 +180,7 @@ async function bindAccount(key: string) {
   clerk.addListener(({ user }) => {
     const id = user?.id ?? null;
     if (id === accountUserId) return;
+    if (accountUserId) clearOffline();
     accountUserId = id;
     sessionStorage.removeItem("mandala-pending");
     pending = null;
@@ -179,6 +196,10 @@ async function bindAccount(key: string) {
   return clerk;
 }
 
+addEventListener("online", () => {
+  const owner = ownerKey();
+  if (offlineOwner || (owner && pendingCount(owner))) void load();
+});
 async function load() {
   const revision = ++loadRevision;
   const connection = $("#connection");
@@ -205,6 +226,14 @@ async function load() {
     if (revision !== loadRevision) return;
     ready = config.modelReady;
     charts = list.charts;
+    offlineOwner = null;
+    const owner = guest() ? null : ownerKey();
+    if (owner) {
+      const synced = await flush(owner, postCheckins);
+      if (revision !== loadRevision) return;
+      charts = charts.map((c) => withPending(owner, synced.find((s) => s.id === c.id) ?? c));
+      saveSnapshot(owner, charts);
+    }
     connection.dataset.state = ready ? "ready" : "pending";
     connection.textContent = ready
       ? config.provider === "nvidia" ? "NVIDIA AI 已設定" : "AI 已設定"
@@ -212,14 +241,29 @@ async function load() {
     loadError = "";
   } catch (e) {
     if (revision !== loadRevision) return;
-    charts = [];
-    loadError = (e as Error).message;
-    connection.dataset.state = "error";
-    connection.textContent = "連線待確認";
+    const snapshot = isNetworkError(e) ? readSnapshot() : null;
+    if (snapshot) {
+      offlineOwner = snapshot.owner;
+      charts = snapshot.charts.map((c) => withPending(snapshot.owner, c));
+      loadError = "";
+      showOffline();
+    } else {
+      charts = [];
+      loadError = (e as Error).message;
+      connection.dataset.state = "error";
+      connection.textContent = "連線待確認";
+    }
   }
   const id = location.hash.slice(1);
   current = charts.find((c) => c.id === id) ?? null;
+  const launchedAsApp = new URLSearchParams(location.search).has("app");
+  if (!current && launchedAsApp && charts.length) {
+    current = charts.reduce((a, b) => (a.updatedAt > b.updatedAt ? a : b));
+    history.replaceState(null, "", "/#" + current.id);
+  }
   render();
+  if (launchedAsApp && current)
+    document.querySelector<HTMLElement>(".today-panel")?.scrollIntoView({ block: "start" });
   restorePending();
   const purchase = new URL(location.href).searchParams.get("purchase");
   if (purchase && cloud?.signedIn) void showPurchase(purchase);
@@ -835,6 +879,47 @@ function show(html: string, cls = "") {
 function modal(title: string, body: string, footer = "") {
   return `<div class="modal-inner"><div class="modal-header"><h2>${title}</h2><button data-action="close" aria-label="關閉視窗">×</button></div>${body}${footer ? `<div class="modal-footer">${footer}</div>` : ""}</div>`;
 }
+function rememberCharts() {
+  const owner = guest() ? null : ownerKey();
+  if (owner) saveSnapshot(owner, charts);
+}
+function showOffline() {
+  const connection = $("#connection");
+  const owner = ownerKey();
+  const waiting = owner ? pendingCount(owner) : 0;
+  connection.dataset.state = "pending";
+  connection.textContent = waiting ? `離線中 · ${waiting} 筆打卡待同步` : "離線中";
+}
+async function postCheckins(chartId: string, ops: CheckinOp[]) {
+  const result = await api<{ chart: Chart }>(`/api/charts/${chartId}/checkins`, {
+    method: "POST",
+    body: JSON.stringify({ ops }),
+  });
+  return chartSchema.parse(result.chart);
+}
+/**
+ * Records check-ins. Members send single ops the server merges, so another
+ * device's changes are never overwritten; offline, they wait on this device.
+ */
+async function sendCheckins(c: Chart, ops: CheckinOp[]) {
+  if (guest()) return saveChart(applyCheckins(c, ops).chart);
+  const owner = ownerKey();
+  try {
+    if (offlineOwner) throw new TypeError("offline");
+    const saved = await postCheckins(c.id, ops);
+    replaceChart(saved);
+    rememberCharts();
+    return saved;
+  } catch (error) {
+    if (!owner || !isNetworkError(error)) throw error;
+    enqueue(owner, c.id, ops);
+    const local = applyCheckins(c, ops).chart;
+    replaceChart(local);
+    showOffline();
+    toast("目前離線，打卡先記在這台裝置，連線後會自動同步。");
+    return local;
+  }
+}
 async function saveChart(c: Chart, expected: number | null = c.revision) {
   if (busy) throw Error("上一個儲存尚未完成，請稍候。");
   busy = true;
@@ -847,6 +932,7 @@ async function saveChart(c: Chart, expected: number | null = c.revision) {
     charts = charts.filter((x) => x.id !== saved.id);
     charts.unshift(saved);
     if (current?.id === saved.id) current = saved;
+    rememberCharts();
     if (expected === null) await refreshAllowance();
     return saved;
   } finally {
@@ -1899,11 +1985,8 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     if (!atom) return;
     button.setAttribute("disabled", "");
     const today = localDate();
-    const next = isHabit(atom)
-      ? setCheckin(current!, key, today, true)
-      : setDone(current!, key, today, true);
     try {
-      await saveChart(next);
+      await sendCheckins(current!, checkinOps(current!, key, atom, today, true));
       renderChart();
       toast(isHabit(atom) ? `已打卡：${atom.title}` : `已完成：${atom.title}`);
       document.querySelector<HTMLElement>("#todayTitle")?.focus?.({ preventScroll: true });
@@ -1918,13 +2001,11 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     button.setAttribute("disabled", "");
     const key = selected + ":" + actionIndex;
     const atom = current!.expansions[selected][actionIndex];
-    let c = structuredClone(current!);
-    if (isHabit(atom)) {
-      const today = localDate();
-      c = setCheckin(c, key, today, !checkedInToday(c, key, today));
-    } else c = setDone(c, key, localDate(), !c.doneActions[key]);
+    const today = localDate();
+    const on = isHabit(atom) ? !checkedInToday(current!, key, today) : !current!.doneActions[key];
     try {
-      await saveChart(c);
+      // The detail button toggles today only; older check-ins stay.
+      await sendCheckins(current!, [{ key, title: atom.title, date: today, on }]);
       const restoreFocus = wasFocused && button.isConnected &&
         (document.activeElement === button || document.activeElement === document.body);
       renderChart();
@@ -2153,3 +2234,7 @@ window.addEventListener("hashchange", () => {
 });
 readCheckoutDraft();
 void load();
+
+// Installed app: keep the shell available offline. Skipped where service workers are unavailable.
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost"))
+  addEventListener("load", () => void navigator.serviceWorker.register("/sw.js").catch(() => undefined));

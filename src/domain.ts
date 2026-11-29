@@ -813,3 +813,47 @@ export function periodRhythm(c: Chart, today: string) {
     });
   return { phase, done, total };
 }
+
+// ---- Single check-in operations (merged on the server; queued while offline) ----
+
+export const checkinOpSchema = z.object({
+  key: z.string().regex(/^[0-7]:[0-7]$/),
+  // The action's title when the check-in was made; ops for an action that was since replaced are skipped.
+  title: z.string().max(80),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  on: z.boolean(),
+});
+export type CheckinOp = z.infer<typeof checkinOpSchema>;
+/** The ops that turn one action on or off for `today`, the same way the checkbox does. */
+export function checkinOps(c: Chart, key: string, a: Atom, today: string, on: boolean): CheckinOp[] {
+  const op = (date: string, value: boolean) => ({ key, title: a.title, date, on: value });
+  if (on || !isHabit(a)) return [op(today, on)];
+  // Turning a habit off drops this period's check-ins, as setActive does.
+  return (c.checkins[key] ?? [])
+    .filter((d) => {
+      const ago = daysBetween(d, today);
+      return ago >= 0 && ago < periodDays[a.frequency];
+    })
+    .map((d) => op(d, false));
+}
+/**
+ * Applies check-in ops in order. Adding a date twice or removing a missing one
+ * changes nothing, so replaying the same ops is safe.
+ */
+export function applyCheckins(chart: Chart, ops: CheckinOp[]) {
+  let c = chart,
+    applied = 0,
+    skipped = 0;
+  for (const op of ops) {
+    const [p, j] = op.key.split(":");
+    const atom = c.expansions[p]?.[+j];
+    if (!atom || atom.title !== op.title) {
+      skipped++;
+      continue;
+    }
+    const before = JSON.stringify([c.checkins[op.key] ?? null, c.doneActions[op.key] ?? null]);
+    c = isHabit(atom) ? setCheckin(c, op.key, op.date, op.on) : setDone(c, op.key, op.date, op.on);
+    if (JSON.stringify([c.checkins[op.key] ?? null, c.doneActions[op.key] ?? null]) !== before) applied++;
+  }
+  return { chart: c, applied, skipped };
+}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 import { demoChart } from "../src/demo.ts";
-import { chartSchema } from "../src/domain.ts";
+import { applyCheckins, chartSchema } from "../src/domain.ts";
 const pause = () => new Promise((r) => setTimeout(r, 20));
 test("DOM 流程：建立目標→Prompt→匯入候選→採用→展開→編輯→檢核→匯出→3D", async () => {
   const w = new Window({ url: "https://test.example/" }),
@@ -30,6 +30,12 @@ test("DOM 流程：建立目標→Prompt→匯入候選→採用→展開→編�
         else charts.push(saved);
         body = { chart: saved };
       }
+    } else if (path.endsWith("/checkins") && init.method === "POST") {
+      // Same merge the server does: apply single ops to the stored chart.
+      const i = charts.findIndex((c) => c.id === path.split("/")[3]);
+      const merged = applyCheckins(charts[i], JSON.parse(init.body).ops);
+      charts[i] = chartSchema.parse({ ...merged.chart, revision: charts[i].revision + 1 });
+      body = { chart: charts[i], applied: merged.applied, skipped: merged.skipped };
     } else if (path === "/api/charts") body = { charts };
     else if (path.includes("/export.pdf") && init.method === "POST") {
       assert.equal(init.headers["Content-Type"], "image/png");

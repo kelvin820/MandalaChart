@@ -3,6 +3,7 @@ import { workshops, woods } from "./timber-islands.js";
 import {
   actionProgress,
   chartSchema,
+  checkinOps,
   goalProgress,
   isActive,
   isHabit,
@@ -410,7 +411,16 @@ async function saveCheck(pillar, action, done) {
   if (!chart) return;
   const key = pillar + ":" + action;
   const atom = chart.expansions[pillar][action];
-  await saveChart(setActive(chart, key, atom, localDate(), done));
+  const today = localDate();
+  if (trial) return saveChart(setActive(chart, key, atom, today, done));
+  // Members send single check-ins the server merges, so other devices are never overwritten.
+  const result = await chartRequest("/api/charts/" + chart.id + "/checkins", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ops: checkinOps(chart, key, atom, today, done) }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  chart = result;
 }
 
 async function updateCheck(pillar, action, check) {

@@ -12,6 +12,7 @@ import {
 } from "../src/domain.ts";
 import { completeStructured, modelConfig, NvidiaGenerationError, type ModelEnv } from "./llm.ts";
 import { dropShareCard, isPublicShare, ownerShare, publicShare } from "./share.ts";
+import { ownerCheckins } from "./checkins.ts";
 export type Job = {
   requestId: string;
   state: "pending" | "succeeded" | "failed";
@@ -137,6 +138,8 @@ export async function api(
         return json({ error: "內容已更新，請重新載入。" }, 409);
       return json({ chart: c });
     }
+    const checkins = await ownerCheckins(request, store, owner, () => boundedBody(request));
+    if (checkins) return checkins;
     const shared = await ownerShare(request, store, owner, files);
     if (shared) return shared;
     const chartMatch = path.match(/^\/api\/charts\/([a-f0-9-]+)$/);
