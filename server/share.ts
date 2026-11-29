@@ -24,8 +24,9 @@ export async function dropShareCard(chart: Chart, files?: FileStore) {
   if (!chart.share?.card || !files) return;
   try {
     await files.delete(cardKey(chart.share.token));
-  } catch {
+  } catch (error) {
     // An orphaned image is unreachable once the token is gone; never fail the request over it.
+    console.warn("share card delete failed", (error as Error)?.name ?? "unknown");
   }
 }
 
