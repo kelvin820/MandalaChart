@@ -1,4 +1,5 @@
 import * as T from "three";
+import { buildStage } from "../domain.ts";
 
 export const woods = ["", "赤松", "", "橡樹", "", "櫻樹", "", ""];
 
@@ -67,6 +68,47 @@ function paint(color, lit = false) {
 }
 export const islandResources = resources;
 
+/**
+ * The building for one action. It grows with accumulated progress:
+ * empty plot, foundation, frame, half built, finished with a roof and a lit window.
+ * A neglected pillar turns grey but nothing is ever taken down.
+ */
+function building(parent, point) {
+  const site = new T.Group();
+  site.position.copy(point);
+  parent.add(site);
+  const footing = mesh(site, box, 0x8c8172, vec(0, 0.05, 0), [0.26, 0.04, 0.26]);
+  const body = mesh(site, box, 0xc9a77a, vec(0, 0.1, 0), [0.2, 1, 0.2], true);
+  const roof = mesh(site, cone, 0xb5523b, vec(0, 0, 0), [0.19, 0.2, 0.19], true);
+  const glow = mesh(site, box, paint(0xffcb77, true), vec(0, 0, 0), [0.07, 0.08, 0.21]);
+  return {
+    set(stage, neglected) {
+      const height = [0, 0, 0.16, 0.36, 0.56][stage];
+      footing.visible = stage >= 1;
+      body.visible = height > 0;
+      body.scale.y = height || 1;
+      body.position.y = 0.07 + height / 2;
+      body.material = paint(neglected ? 0x7c776f : [0, 0, 0x9a7a5a, 0xb8946a, 0xd9b98a][stage] || 0x9a7a5a);
+      roof.visible = stage >= 4;
+      roof.position.y = 0.07 + height + 0.1;
+      roof.material = paint(neglected ? 0x6b6460 : 0xb5523b);
+      glow.visible = stage >= 4 && !neglected;
+      glow.position.y = 0.07 + height * 0.6;
+    },
+  };
+}
+/** Weeds on a pillar nobody has touched for two weeks; they go away with the next check-in. */
+function overgrowth(parent, index) {
+  const group = new T.Group();
+  parent.add(group);
+  for (let k = 0; k < 11; k++) {
+    const r = 0.35 + ((k * 37 + index * 11) % 70) / 100;
+    const a = k * 0.93 + index;
+    mesh(group, cone, k % 3 ? 0x3f5a35 : 0x55643a, polar(r, a, 0.07), [0.05, 0.14 + (k % 4) * 0.03, 0.05]);
+  }
+  group.visible = false;
+  return group;
+}
 function mesh(parent, geometry, color, point, scale, shadow = false) {
   const item = new T.Mesh(
     geometry,
@@ -1381,6 +1423,8 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
   }
 
   const dots = [];
+  const builds = [];
+  const weeds = [];
   const routes = [];
   const centers = [];
   const labelPoints = [];
@@ -1505,17 +1549,27 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
         ),
       ),
     );
+    builds.push(pillar.checked.map((_, j) => building(land, polar(1.035, ((j + 0.5) * tau) / 8 + a, 0.088))));
+    weeds.push(overgrowth(land, i));
   });
 
   let selected = 0;
-  const count = () =>
-    pillars.reduce((sum, p) => sum + p.checked.filter(Boolean).length, 0);
+  const growth = (p) => p.growth ?? p.checked.map(Number);
+  const count = () => {
+    let built = 0,
+      active = 0;
+    for (const p of pillars) {
+      built += growth(p).reduce((s, r) => s + Math.min(1, r), 0);
+      active += p.checked.filter(Boolean).length;
+    }
+    return 0.85 * built + 0.15 * active;
+  };
   fire.reset(count());
 
   function highlight(index) {
     selected = index;
     routes.forEach((route, i) => {
-      route.complete = pillars[i].checked.every(Boolean);
+      route.complete = growth(pillars[i]).every((r) => r >= 1) && !pillars[i].neglected;
       route.celebration.paper.color.setHex(route.complete ? 0xffce83 : 0x8c705e);
     });
     dots.forEach((group, i) =>
@@ -1528,6 +1582,12 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
         marker.scale.setScalar(checked ? 0.091 : 0.064);
       }),
     );
+    builds.forEach((list, i) =>
+      list.forEach((b, j) => b.set(buildStage(growth(pillars[i])[j] ?? 0), !!pillars[i].neglected)),
+    );
+    weeds.forEach((group, i) => {
+      group.visible = !!pillars[i].neglected;
+    });
   }
 
   function walk(route, from, to, progress, stride) {

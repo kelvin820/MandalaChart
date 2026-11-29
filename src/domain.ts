@@ -911,8 +911,84 @@ export function weeklyLoad(charts: Chart[], today: string) {
     over: available !== undefined && active.length > 1 && minutes > available * 60 * 1.1,
   };
 }
+/** Every check-in date of the chart, including actions replaced by re-planning. */
+export function checkinDates(c: Pick<Chart, "checkins" | "retired">) {
+  return [...Object.values(c.checkins).flat(), ...c.retired.flatMap((r) => r.dates)];
+}
 /** Latest check-in date of the chart, including replaced actions. */
 export function lastCheckin(c: Chart) {
-  const dates = [...Object.values(c.checkins).flat(), ...c.retired.flatMap((r) => r.dates)];
+  const dates = checkinDates(c);
   return dates.length ? dates.reduce((a, b) => (a > b ? a : b)) : undefined;
+}
+
+// ── Phase 8a: making accumulation visible ──────────────────────────────
+
+export const NEGLECT_DAYS = 14;
+/**
+ * A pillar nobody has touched for two weeks. Its island grows weeds and dims,
+ * but nothing built is ever taken down. New pillars get two weeks' grace.
+ */
+export function pillarNeglected(c: Chart, p: number, today: string) {
+  const keys = pillarKeys(c, p);
+  if (!keys.length) return false;
+  const dates = keys.flatMap((k) => c.checkins[k] ?? []).filter((d) => d <= today);
+  const last = dates.length ? dates.reduce((a, b) => (a > b ? a : b)) : c.createdAt.slice(0, 10);
+  return daysBetween(last, today) >= NEGLECT_DAYS;
+}
+/** Building stage of one action: 0 empty plot, 1 foundation, 2 frame, 3 half built, 4 finished. */
+export function buildStage(ratio: number) {
+  if (ratio >= 1) return 4;
+  if (ratio >= 2 / 3) return 3;
+  if (ratio >= 1 / 3) return 2;
+  return ratio > 0 ? 1 : 0;
+}
+const CHECKIN_MILESTONES = [1, 10, 30, 100, 200, 365, 500, 1000];
+/** Celebrations earned between two versions of a chart: check-in counts, finished pillars, overall quarters. */
+export function milestonesBetween(before: Chart, after: Chart): string[] {
+  const b = goalProgress(before);
+  const a = goalProgress(after);
+  const out: string[] = [];
+  for (const n of CHECKIN_MILESTONES)
+    if (b.checkins < n && a.checkins >= n)
+      out.push(n === 1 ? "第 1 次打卡！累積從這裡開始。" : `累積第 ${n} 次打卡！`);
+  a.pillars.forEach((p, i) => {
+    if (p.percent >= 100 && b.pillars[i].percent < 100) out.push(`支柱「${after.subGoals[i].title}」全部達成！`);
+  });
+  for (const n of [25, 50, 75, 100])
+    if (b.percent < n && a.percent >= n)
+      out.push(n === 100 ? "整體進度 100%！這個願望的行動全部達成。" : `整體進度突破 ${n}%！`);
+  return out;
+}
+/** Monday of the week containing `date` (YYYY-MM-DD). */
+export function weekStart(date: string) {
+  const day = new Date(date + "T00:00:00Z").getUTCDay();
+  return shiftDate(date, -((day + 6) % 7));
+}
+/**
+ * Forgiving streak counted in weeks: a week counts when check-ins fall on at
+ * least `days` different days, so rest days never break it. The week in
+ * progress only adds to the streak once it is met; it never ends it.
+ */
+export function weeklyStreak(dates: string[], today: string, days = 3) {
+  const perWeek = new Map<string, Set<string>>();
+  for (const d of dates) {
+    if (d > today) continue;
+    const w = weekStart(d);
+    if (!perWeek.has(w)) perWeek.set(w, new Set());
+    perWeek.get(w)!.add(d);
+  }
+  const met = (w: string) => (perWeek.get(w)?.size ?? 0) >= days;
+  const current = weekStart(today);
+  let weeks = met(current) ? 1 : 0;
+  for (let w = shiftDate(current, -7); met(w); w = shiftDate(w, -7)) weeks++;
+  return { weeks, thisWeek: perWeek.get(current)?.size ?? 0, target: days };
+}
+/** Check-ins per day over the last year, for the heatmap. */
+export function yearOfCheckins(dates: string[], today: string) {
+  const start = shiftDate(weekStart(today), -52 * 7);
+  const counts = new Map<string, number>();
+  for (const d of dates) if (d >= start && d <= today) counts.set(d, (counts.get(d) ?? 0) + 1);
+  const days: { date: string; count: number }[] = [];
+  for (let d = start; d <= today; d = shiftDate(d, 1)) days.push({ date: d, count: counts.get(d) ?? 0 });
+  return { start, days, active: counts.size };
 }

@@ -8,6 +8,8 @@ import {
   isActive,
   isHabit,
   localDate,
+  milestonesBetween,
+  pillarNeglected,
   periodRhythm,
   setActive,
 } from "../domain.ts";
@@ -127,8 +129,18 @@ const seed = {
       ],
     ][i],
     checked: Array(8).fill(false),
+    growth: Array.from({ length: 8 }, (_, j) => [1, 0.8, 0.5, 0.2, 0, 1, 0.4, 0][(i + j) % 8]),
+    neglected: i === 6,
   })),
 };
+/** Building growth and neglect for every pillar, from the saved chart. */
+function growthOf(saved) {
+  const today = localDate();
+  return saved.subGoals.map((_, i) => ({
+    growth: saved.expansions[i].map((a, j) => actionProgress(saved, i + ":" + j, a).ratio),
+    neglected: pillarNeglected(saved, i, today),
+  }));
+}
 async function chartRequest(url, options) {
   const response = await fetch(url, { ...options, headers: { ...await accountHeaders(), ...options?.headers } });
   const result = await response.json().catch(() => null);
@@ -174,6 +186,7 @@ async function readWorld() {
         checked: saved.expansions[i].map((a, j) =>
           isActive(saved, i + ":" + j, a, localDate()),
         ),
+        ...growthOf(saved)[i],
       })),
     };
   } catch (error) {
@@ -433,11 +446,15 @@ async function updateCheck(pillar, action, check) {
   const hadFocus = document.activeElement === check;
   $("#actions").inert = true;
   try {
+    const before = chart;
     await saveCheck(pillar, action, done);
     data.pillars[pillar].checked[action] = done;
+    if (chart) growthOf(chart).forEach((g, i) => Object.assign(data.pillars[i], g));
+    else data.pillars[pillar].growth[action] = done ? 1 : 0;
     updateProgress();
     stage?.refreshProgress({ pillar, action, done });
-    status.textContent = data === seed ? "" : "已儲存";
+    const earned = before && chart ? milestonesBetween(before, chart) : [];
+    status.textContent = earned.length ? "🎉 " + earned.join(" ") : data === seed ? "" : "已儲存";
   } catch (error) {
     check.checked = data.pillars[pillar].checked[action];
     status.textContent =

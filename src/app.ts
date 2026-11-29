@@ -32,6 +32,10 @@ import {
   checkinOps,
   isActiveWish,
   lastCheckin,
+  checkinDates,
+  milestonesBetween,
+  weeklyStreak,
+  yearOfCheckins,
   setWishStatus,
   todayAcross,
   weeklyLoad,
@@ -143,13 +147,18 @@ class AppProblem extends Error {
     super(message);
   }
 }
+/** Milestones earned by the last check-in; the next toast shows them instead. */
+let celebration: string[] = [];
 function toast(s: string) {
-  $("#toast").textContent = s;
+  const party = celebration.length > 0;
+  $("#toast").textContent = party ? "🎉 " + celebration.join(" ") : s;
+  celebration = [];
+  $("#toast").classList.toggle("celebrate", party);
   $("#toast").classList.add("show");
   clearTimeout(noticeTimer);
   noticeTimer = window.setTimeout(
     () => $("#toast").classList.remove("show"),
-    4500,
+    party ? 7000 : 4500,
   );
 }
 async function api<T = any>(path: string, init?: RequestInit): Promise<T> {
@@ -576,7 +585,7 @@ function acrossPanel() {
     ? `<p class="note load-warning">進行中的 ${load.wishes} 個願望，本階段每週合計約 ${formatHours(load.minutes)} 小時，超過你設定的 ${load.available} 小時。可以先暫停一個願望，讓其他願望走得更穩。</p>`
     : "";
   return `<section class="today-panel across-panel" aria-labelledby="acrossTitle">
-    <div class="today-heading"><h2 id="acrossTitle" tabindex="-1">今天先做這幾件</h2><span>${today} · ${active.length} 個進行中的願望</span></div>
+    <div class="today-heading"><h2 id="acrossTitle" tabindex="-1">今天先做這幾件</h2><span>${today} · ${active.length} 個進行中的願望 · ${streakText(active.flatMap(checkinDates))}</span></div>
     ${body}
     ${warning}
     ${reminderRow()}
@@ -754,10 +763,28 @@ function structureProgress(chart: Chart, branches: BranchProgress) {
     <ol class="structure-pillars" aria-label="八個支柱的累積進度" role="list">${cells.join("")}</ol>
   </div>`;
 }
+function streakText(dates: string[]) {
+  const s = weeklyStreak(dates, localDate());
+  return `本週打卡 ${s.thisWeek}/${s.target} 天${s.weeks ? ` · 連續達標 ${s.weeks} 週` : ""}`;
+}
+/** A year of check-ins, one square per day, darker for more check-ins. */
+function yearPanel(c: Chart) {
+  const today = localDate();
+  const year = yearOfCheckins(checkinDates(c), today);
+  if (!year.active && !Object.keys(c.expansions).length) return "";
+  const level = (n: number) => (n === 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : n <= 5 ? 3 : 4);
+  const cells = year.days
+    .map((d) => `<i data-level="${level(d.count)}" title="${d.date} · ${d.count} 次"></i>`)
+    .join("");
+  return `<div class="year-panel">
+    <div class="heatmap-heading"><h3>一年累積</h3><p>${year.active} 天有打卡</p></div>
+    <div class="year-grid" role="img" aria-label="過去一年有 ${year.active} 天打卡">${cells}</div>
+  </div>`;
+}
 function progressHeading(c: Chart, p: ReturnType<typeof progress>) {
   const rhythm = periodRhythm(c, localDate());
   const span = goalSpan(c);
-  return `<div class="progress-heading"><b>整體進度 ${p.percent}%</b><span>本期節奏 ${rhythm.done}/${rhythm.total}（${phaseLabel[rhythm.phase]}）</span><span>累積打卡 ${p.checkins} 次</span><span>已達成 ${p.done}/64 項</span></div>
+  return `<div class="progress-heading"><b>整體進度 ${p.percent}%</b><span>本期節奏 ${rhythm.done}/${rhythm.total}（${phaseLabel[rhythm.phase]}）</span><span>累積打卡 ${p.checkins} 次</span><span>已達成 ${p.done}/64 項</span><span title="每週有 3 天打卡就算達標，其他日子是休息日">${streakText(checkinDates(c))}</span></div>
   <div class="progress-span">${span.start} → ${span.end}${span.estimated ? "（推算，可在「編輯目標」設定目標日期）" : ""}</div>`;
 }
 function renderChart() {
@@ -780,6 +807,7 @@ function renderChart() {
       <section>${selected !== null ? '<div id="branchArea"></div>' : wholeBoard ? renderWholeBoard(c) : overviewGrid(c, p.branches)}</section>
       <aside class="chart-aside">
         ${structureProgress(c, p.branches)}
+        ${yearPanel(c)}
         ${loadSummary(c)}
         <div class="chart-aside-actions">
           <button data-action="export">匯出曼陀羅表 ↗</button>
@@ -1018,13 +1046,18 @@ async function postCheckins(chartId: string, ops: CheckinOp[]) {
  * device's changes are never overwritten; offline, they wait on this device.
  */
 async function sendCheckins(c: Chart, ops: CheckinOp[]) {
-  if (guest()) return saveChart(applyCheckins(c, ops).chart);
+  if (guest()) {
+    const saved = await saveChart(applyCheckins(c, ops).chart);
+    celebration = milestonesBetween(c, saved);
+    return saved;
+  }
   const owner = ownerKey();
   try {
     if (offlineOwner) throw new TypeError("offline");
     const saved = await postCheckins(c.id, ops);
     replaceChart(saved);
     rememberCharts();
+    celebration = milestonesBetween(c, saved);
     return saved;
   } catch (error) {
     if (!owner || !isNetworkError(error)) throw error;
@@ -1032,6 +1065,7 @@ async function sendCheckins(c: Chart, ops: CheckinOp[]) {
     const local = applyCheckins(c, ops).chart;
     replaceChart(local);
     showOffline();
+    celebration = [];
     toast("目前離線，打卡先記在這台裝置，連線後會自動同步。");
     return local;
   }
