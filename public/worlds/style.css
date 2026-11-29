@@ -375,6 +375,11 @@ aside {
   color: var(--dim);
   font: 11px monospace;
 }
+.habit-hint {
+  grid-column: 3;
+  color: var(--dim);
+  font-size: 11px;
+}
 .aside-bottom {
   margin-top: auto;
   padding-top: 12px;

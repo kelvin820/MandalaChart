@@ -22,6 +22,7 @@ import {
   reviewNote,
   shareSummary,
   STUCK_DAYS,
+  habitCalendar,
   type Frequency,
   type Chart,
   type Context,
@@ -1401,14 +1402,14 @@ async function preparePdf(button: HTMLElement) {
 function openExport() {
   if (guest()) {
     show(modal("匯出試用目標", `<div class="export-preview">${svgChart(current!)}</div>`,
-      '<button data-action="trialJson">下載 JSON ↓</button><button data-action="trialSvg">下載 SVG ↓</button><button data-action="trialPrint">列印／PDF</button>'));
+      '<button data-action="trialJson">下載 JSON ↓</button><button data-action="trialSvg">下載 SVG ↓</button><button data-action="trialPrint">列印／PDF</button><button data-action="downloadIcs">加入行事曆 ↓</button>'));
     return;
   }
   show(
     modal(
       "讓你的計畫，看得見",
-      `<p>PDF 與 SVG 供閱讀、分享；JSON 備份可匯入並繼續編輯。未展開的格子會保留標示。</p><div class="export-preview">${svgChart(current!)}</div><div id="pdfResult" class="download-result" role="status" aria-live="polite"></div>`,
-      `${downloadLink(exportUrl("json"), "下載 JSON 備份 ↓")}<button data-action="preparePdf" class="primary">產生 PDF</button>${downloadLink(exportUrl("svg"), "下載 SVG ↓")}`,
+      `<p>PDF 與 SVG 供閱讀、分享；JSON 備份可匯入並繼續編輯；行事曆檔（.ics）會把目前階段的習慣加進你的行事曆。未展開的格子會保留標示。</p><div class="export-preview">${svgChart(current!)}</div><div id="pdfResult" class="download-result" role="status" aria-live="polite"></div>`,
+      `${downloadLink(exportUrl("json"), "下載 JSON 備份 ↓")}<button data-action="preparePdf" class="primary">產生 PDF</button>${downloadLink(exportUrl("svg"), "下載 SVG ↓")}<button data-action="downloadIcs">加入行事曆 ↓</button>`,
     ),
   );
 }
@@ -1528,6 +1529,21 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     link.download = svg ? "曼陀羅表.svg" : "曼陀羅表.json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    return;
+  }
+  if (action === "downloadIcs") {
+    const calendar = habitCalendar(current!, localDate());
+    if (!calendar.count) {
+      toast("目前階段沒有每天、每週或每月的習慣行動，不需要加入行事曆。");
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([calendar.text], { type: "text/calendar;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "願望習慣.ics";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    toast(`已下載 ${calendar.count} 個習慣，用行事曆 App 開啟即可加入。`);
     return;
   }
   if (action === "reviewPillar") {

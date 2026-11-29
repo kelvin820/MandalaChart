@@ -562,3 +562,101 @@ export function shareSummary(c: Chart, today: string): ShareSummary {
     pillars,
   };
 }
+/** Lit on the island: one-time actions once done, habits only while checked in for the current period. */
+export function isActive(c: Chart, key: string, a: Atom, today: string) {
+  return !isDue(c, key, a, today);
+}
+/**
+ * Turns an action on or off from a single checkbox. Habits check in today,
+ * or drop this period's check-ins when turned off; one-time actions keep
+ * their completion date.
+ */
+export function setActive(chart: Chart, key: string, a: Atom, today: string, active: boolean): Chart {
+  if (!isHabit(a)) return setDone(chart, key, today, active);
+  if (active) return setCheckin(chart, key, today, true);
+  const c = structuredClone(chart);
+  const keep = (c.checkins[key] ?? []).filter((d) => {
+    const ago = daysBetween(d, today);
+    return ago < 0 || ago >= periodDays[a.frequency];
+  });
+  if (keep.length) {
+    c.checkins[key] = keep;
+    c.doneActions[key] = true;
+  } else {
+    delete c.checkins[key];
+    delete c.doneActions[key];
+  }
+  return c;
+}
+/** The phase the user is working in: the earliest phase with something left to do. */
+export function currentPhase(c: Chart, today: string) {
+  let phase = 4;
+  for (const [p, list] of Object.entries(c.expansions))
+    list.forEach((a, j) => {
+      if (isDue(c, `${p}:${j}`, a, today)) phase = Math.min(phase, a.phase ?? 1);
+    });
+  return phase === 4 ? 1 : phase;
+}
+function icsText(s: string) {
+  return s.replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/([;,])/g, "\\$1");
+}
+/** Folds a content line to 75 octets, as RFC 5545 requires, without splitting characters. */
+function icsFold(line: string) {
+  const encoder = new TextEncoder();
+  const parts: string[] = [];
+  let part = "",
+    size = 0;
+  for (const ch of line) {
+    const n = encoder.encode(ch).length;
+    if (size + n > (parts.length ? 74 : 75)) {
+      parts.push(part);
+      part = "";
+      size = 0;
+    }
+    part += ch;
+    size += n;
+  }
+  parts.push(part);
+  return parts.join("\r\n ");
+}
+const rrule = { daily: "FREQ=DAILY", weekly: "FREQ=WEEKLY", monthly: "FREQ=MONTHLY" } as const;
+/**
+ * An iCalendar file with the current phase's habits as all-day recurring
+ * events starting today, so they show up in the user's calendar app.
+ */
+export function habitCalendar(c: Chart, today: string, now = new Date()) {
+  const phase = currentPhase(c, today);
+  const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const start = today.replace(/-/g, "");
+  const events: string[][] = [];
+  for (const [p, list] of Object.entries(c.expansions))
+    list.forEach((a, j) => {
+      if (!isHabit(a) || (a.phase ?? 1) !== phase) return;
+      const pillar = c.subGoals[+p]?.title ?? "";
+      const detail = [a.minutes ? `約 ${a.minutes} 分鐘` : "", a.detail, `完成標準：${a.criterion}`, `目標：${c.goal}`]
+        .filter(Boolean)
+        .join("\n");
+      events.push([
+        "BEGIN:VEVENT",
+        `UID:${c.id}-${p}-${j}@wishlands`,
+        `DTSTAMP:${stamp}`,
+        `DTSTART;VALUE=DATE:${start}`,
+        `RRULE:${rrule[a.frequency]}`,
+        `SUMMARY:${icsText(`${a.startHere ? "★ " : ""}${a.title}`)}`,
+        `DESCRIPTION:${icsText(detail)}`,
+        `CATEGORIES:${icsText(pillar)}`,
+        "TRANSP:TRANSPARENT",
+        "END:VEVENT",
+      ]);
+    });
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//DayDay Inc.//Wishlands//ZH-TW",
+    "CALSCALE:GREGORIAN",
+    `X-WR-CALNAME:${icsText(c.goal.slice(0, 60))}`,
+    ...events.flat(),
+    "END:VCALENDAR",
+  ];
+  return { count: events.length, text: lines.map(icsFold).join("\r\n") + "\r\n" };
+}

@@ -1,6 +1,6 @@
 import { mountStage } from "./stage.js";
 import { workshops, woods } from "./timber-islands.js";
-import { chartSchema } from "../domain.ts";
+import { chartSchema, isActive, isHabit, localDate, setActive } from "../domain.ts";
 import { makePostcard } from "./postcard.js";
 import { accountHeaders, initWorldAccount, readTrial, storeTrial } from "../cloud-client.ts";
 
@@ -159,8 +159,10 @@ async function readWorld() {
       pillars: saved.subGoals.map((p, i) => ({
         name: p.title,
         actions: saved.expansions[i].map((a) => a.title),
-        checked: saved.expansions[i].map(
-          (_, j) => !!saved.doneActions[i + ":" + j],
+        habits: saved.expansions[i].map((a) => isHabit(a) ? a.frequency : null),
+        // Habits light up only while checked in for the current day, week, or month.
+        checked: saved.expansions[i].map((a, j) =>
+          isActive(saved, i + ":" + j, a, localDate()),
         ),
       })),
     };
@@ -298,6 +300,13 @@ function choose(index, focus = false) {
       number.textContent = String(i + 1).padStart(2, "0");
       action.textContent = title;
       label.append(check, number, action);
+      const habit = pillar.habits?.[i];
+      if (habit) {
+        const hint = document.createElement("small");
+        hint.className = "habit-hint";
+        hint.textContent = { daily: "每天打卡", weekly: "每週打卡", monthly: "每月打卡" }[habit];
+        label.append(hint);
+      }
       item.append(label);
       return item;
     }),
@@ -355,11 +364,9 @@ async function saveChart(updated) {
 
 async function saveCheck(pillar, action, done) {
   if (!chart) return;
-  const updated = structuredClone(chart);
   const key = pillar + ":" + action;
-  if (done) updated.doneActions[key] = true;
-  else delete updated.doneActions[key];
-  await saveChart(updated);
+  const atom = chart.expansions[pillar][action];
+  await saveChart(setActive(chart, key, atom, localDate(), done));
 }
 
 async function updateCheck(pillar, action, check) {

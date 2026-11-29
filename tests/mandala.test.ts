@@ -36,6 +36,10 @@ import {
   reviewNote,
   shareSummary,
   checkinStreak,
+  isActive,
+  setActive,
+  currentPhase,
+  habitCalendar,
 } from "../src/domain.ts";
 import { readTrial, storeTrial } from "../src/cloud-client.ts";
 function req(path: string, method = "GET", body?: unknown, origin?: string) {
@@ -639,4 +643,45 @@ test("訪客表格存在瀏覽器本機，並搬移舊的分頁暫存", () => {
   } finally {
     [g.localStorage, g.sessionStorage] = saved;
   }
+});
+test("願望島亮燈：習慣只在本期打卡後亮，取消時清掉本期打卡", () => {
+  const c = demoChart();
+  const habit = c.expansions[0][0]; // weekly
+  assert.equal(isActive(c, "0:0", habit, "2026-11-28"), false);
+  const on = setActive(c, "0:0", habit, "2026-11-28", true);
+  assert.equal(isActive(on, "0:0", habit, "2026-12-01"), true, "still lit within the week");
+  assert.equal(isActive(on, "0:0", habit, "2026-12-05"), false, "goes dark after a week");
+  // Turning it off on another day of the same week removes that week's check-in but keeps older history.
+  const history = setCheckin(on, "0:0", "2026-11-10", true);
+  const off = setActive(history, "0:0", habit, "2026-11-30", false);
+  assert.deepEqual(off.checkins["0:0"], ["2026-11-10"]);
+  assert.equal(isActive(off, "0:0", habit, "2026-11-30"), false);
+  // One-time actions stay lit once done.
+  const once = c.expansions[0][1];
+  assert.equal(isActive(setActive(c, "0:1", once, "2026-11-28", true), "0:1", once, "2027-05-01"), true);
+});
+test("行事曆匯出：目前階段的習慣變成整天重複事件，符合 iCalendar 格式", () => {
+  const c = demoChart();
+  c.expansions[0][0] = { ...c.expansions[0][0], frequency: "daily", title: "每天跟讀; 五十音, 五分鐘" };
+  const today = "2026-11-29";
+  assert.equal(currentPhase(c, today), 1);
+  const { count, text } = habitCalendar(c, today, new Date("2026-11-29T01:02:03.456Z"));
+  // Each pillar has one phase-1 habit (j = 0); j = 1 is a one-time task.
+  assert.equal(count, 8);
+  assert.ok(text.startsWith("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"));
+  assert.ok(text.endsWith("END:VCALENDAR\r\n"));
+  assert.match(text, /DTSTART;VALUE=DATE:20261129\r\nRRULE:FREQ=DAILY/);
+  assert.match(text, /DTSTAMP:20261129T010203Z/);
+  assert.equal((text.match(/RRULE:FREQ=WEEKLY/g) ?? []).length, 7);
+  assert.ok(text.includes("SUMMARY:★ 每天跟讀\\; 五十音\\, 五分鐘"));
+  // Lines fold at 75 octets.
+  for (const line of text.split("\r\n")) assert.ok(new TextEncoder().encode(line).length <= 75, line);
+  // Once phase 1 is finished, the calendar moves on to phase 2 habits.
+  let done = c;
+  for (const [p, list] of Object.entries(c.expansions))
+    list.forEach((a, j) => {
+      if (a.phase === 1) done = setActive(done, `${p}:${j}`, a, today, true);
+    });
+  assert.equal(currentPhase(done, today), 2);
+  assert.ok(habitCalendar(done, today).count > 0);
 });
