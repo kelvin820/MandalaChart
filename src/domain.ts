@@ -119,6 +119,7 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 /** Check-ins kept per action: about three years of a daily habit. */
 export const MAX_CHECKINS = 1200;
 export const NOTE_MAX = 280;
+export const photoIdPattern = /^[A-Za-z0-9_-]{22}$/;
 export const AMOUNT_MAX = 100_000;
 export const GIFT_NAME_MAX = 20;
 export const MAX_GIFTS = 120;
@@ -173,6 +174,10 @@ export const chartSchema = z.object({
     .default({}),
   // Challenge mode for the night watch, from the week of this date on.
   challengeSince: isoDate.optional(),
+  // One photo per check-in, by id in the private file store. Only the server sets these.
+  photos: z
+    .record(z.string().regex(/^[0-7]:[0-7]$/), z.record(isoDate, z.string().regex(photoIdPattern)))
+    .default({}),
   // Firelight sent by partners through the share link. Only the server adds these.
   gifts: z
     .array(z.object({ date: isoDate, from: z.string().max(GIFT_NAME_MAX).optional(), by: z.string().max(16) }))
@@ -395,6 +400,8 @@ export function clearBranch(c: Chart, i: number) {
     if (k.startsWith(i + ":")) delete c.notes[k];
   for (const k of Object.keys(c.amounts ?? {}))
     if (k.startsWith(i + ":")) delete c.amounts[k];
+  for (const k of Object.keys(c.photos ?? {}))
+    if (k.startsWith(i + ":")) delete c.photos[k];
   c.stale = c.stale.filter((x) => x !== i);
 }
 export function applyCandidate(
@@ -909,6 +916,8 @@ export function applyCheckins(chart: Chart, ops: CheckinOp[]) {
     c = isHabit(atom) ? setCheckin(c, op.key, op.date, op.on) : setDone(c, op.key, op.date, op.on);
     if (!op.on || op.note !== undefined) c = setNote(c, op.key, op.date, op.on ? (op.note ?? "") : "");
     if (!op.on || op.amount !== undefined) c = setAmount(c, op.key, op.date, op.on ? (op.amount ?? 0) : 0, op.unit ?? "");
+    // Undoing a check-in drops its photo; the server deletes the file.
+    if (!op.on && c.photos?.[op.key]?.[op.date]) c = setPhoto(c, op.key, op.date, null);
     if (state() !== before) applied++;
   }
   return { chart: c, applied, skipped };
@@ -1364,4 +1373,38 @@ export function amountTotals(c: Chart, from: string, to: string) {
     for (const [unit, total] of sums) out.push({ key, title, unit, total: Math.round(total * 100) / 100 });
   }
   return out;
+}
+
+// ── Phase 8e: check-in photos ───────────────────────────────────────────
+
+/** Sets (or, with null, removes) the photo id of one check-in. */
+export function setPhoto(chart: Chart, key: string, date: string, photo: string | null): Chart {
+  const c = structuredClone(chart);
+  c.photos ??= {};
+  const days = { ...(c.photos[key] ?? {}) };
+  if (photo) days[date] = photo;
+  else delete days[date];
+  if (Object.keys(days).length) c.photos[key] = days;
+  else delete c.photos[key];
+  return c;
+}
+/**
+ * Photos a saved chart may keep: those of actions that still exist with the
+ * same title. Clients never add photos through a save.
+ */
+export function keptPhotos(before: Chart | null, after: Chart): Chart["photos"] {
+  const out: Chart["photos"] = {};
+  for (const [key, days] of Object.entries(before?.photos ?? {})) {
+    const [p, j] = key.split(":");
+    const was = before?.expansions[p]?.[+j]?.title;
+    if (was && after.expansions[p]?.[+j]?.title === was) out[key] = days;
+  }
+  return out;
+}
+/** Photos taken between two dates, newest first. */
+export function photosBetween(c: Chart, from: string, to: string) {
+  return Object.entries(c.photos ?? {})
+    .flatMap(([key, days]) => Object.entries(days).map(([date, id]) => ({ key, date, id })))
+    .filter((p) => p.date >= from && p.date <= to)
+    .sort((a, b) => b.date.localeCompare(a.date));
 }

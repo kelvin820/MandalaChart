@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { applyCheckins, checkinOpSchema, localDate } from "../src/domain.ts";
 import { json, type Store } from "./api.ts";
+import type { FileStore } from "./files.ts";
+import { dropPhotos } from "./photos.ts";
 
 const route = /^\/api\/charts\/([a-f0-9-]+)\/checkins$/;
 const body = z.object({ ops: z.array(checkinOpSchema).min(1).max(200) });
@@ -18,7 +20,7 @@ function shift(date: string, days: number) {
  * so a phone and a computer checking in at the same time never overwrite each other.
  * Returns null for other paths.
  */
-export async function ownerCheckins(request: Request, store: Store, owner: string, read: () => Promise<unknown>) {
+export async function ownerCheckins(request: Request, store: Store, owner: string, read: () => Promise<unknown>, files?: FileStore) {
   const match = new URL(request.url).pathname.match(route);
   if (!match) return null;
   if (request.method !== "POST") return json({ error: "不支援這個操作。" }, 405);
@@ -36,8 +38,10 @@ export async function ownerCheckins(request: Request, store: Store, owner: strin
     const result = applyCheckins(chart, ops);
     if (!result.applied) return json({ chart, applied: 0, skipped: result.skipped });
     const next = { ...result.chart, revision: chart.revision + 1, updatedAt: new Date().toISOString() };
-    if (await store.put(owner, next, chart.revision))
+    if (await store.put(owner, next, chart.revision)) {
+      await dropPhotos(owner, chart, next, files);
       return json({ chart: next, applied: result.applied, skipped: result.skipped });
+    }
   }
   return json({ error: "同時有其他裝置在更新，請稍後再試。" }, 409);
 }

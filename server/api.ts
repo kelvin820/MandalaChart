@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   chartSchema,
   fullPillarOutput,
+  keptPhotos,
   fullPlanOutput,
   generationSchema,
   validProgress,
@@ -13,6 +14,7 @@ import {
 import { completeStructured, modelConfig, NvidiaGenerationError, type ModelEnv } from "./llm.ts";
 import { dropShareCard, isPublicShare, ownerShare, publicShare } from "./share.ts";
 import { ownerCheckins } from "./checkins.ts";
+import { dropPhotos, ownerPhotos } from "./photos.ts";
 export type Job = {
   requestId: string;
   state: "pending" | "succeeded" | "failed";
@@ -132,15 +134,20 @@ export async function api(
           share: existing?.share,
           // Partner firelight is only added by the share page.
           gifts: existing?.gifts ?? [],
+          // Photos are only added by the photo route; replaced actions lose theirs.
+          photos: keptPhotos(existing, body.chart),
           revision: body.expected === null ? 0 : body.expected + 1,
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
         });
       if (!(await store.put(owner, c, body.expected)))
         return json({ error: "內容已更新，請重新載入。" }, 409);
+      if (existing) await dropPhotos(owner, existing, c, files);
       return json({ chart: c });
     }
-    const checkins = await ownerCheckins(request, store, owner, () => boundedBody(request));
+    const photos = await ownerPhotos(request, store, owner, files);
+    if (photos) return photos;
+    const checkins = await ownerCheckins(request, store, owner, () => boundedBody(request), files);
     if (checkins) return checkins;
     const shared = await ownerShare(request, store, owner, files);
     if (shared) return shared;
@@ -161,6 +168,7 @@ export async function api(
         if (!(await store.delete(owner, id, rev)))
           return json({ error: "內容已更新或已刪除，請重新載入。" }, 409);
         if (existing) await dropShareCard(existing, files);
+        if (existing) await dropPhotos(owner, existing, null, files);
         return json({ ok: true });
       }
     }

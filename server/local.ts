@@ -51,7 +51,7 @@ const server = createServer(async (req, res) => {
     let size = 0;
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > (req.url?.includes("/export.pdf") ? 3_000_000 : 300_000)) {
+      if (size > (req.url?.includes("/export.pdf") ? 3_000_000 : req.url?.includes("/photos/") ? 1_000_000 : 300_000)) {
         res.writeHead(413);
         res.end("Body too large");
         return;

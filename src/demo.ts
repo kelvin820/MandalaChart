@@ -124,6 +124,7 @@ export function demoChart(): Chart {
     notes: {},
     amounts: {},
     gifts: [],
+    photos: {},
     phaseExtension: 0,
     revision: 0,
     createdAt: new Date().toISOString(),

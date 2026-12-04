@@ -52,6 +52,7 @@ import {
   NOTE_MAX,
   AMOUNT_MAX,
   lastUnit,
+  photosBetween,
   repairNeed,
   heldStreak,
   setChallenge,
@@ -202,6 +203,75 @@ async function api<T = any>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) throw new AppProblem(body.error || "操作失敗，請稍後再試。", body.code);
   return body;
 }
+
+// ── Check-in photos: private files, fetched with the account headers ──
+const MAX_PHOTO_BYTES = 800_000;
+const photoUrls = new Map<string, Promise<string>>();
+/** Shrinks a picked image to a JPEG the server accepts (longest side 1280, under 800 KB). */
+async function compressPhoto(file: File): Promise<Blob> {
+  const bitmap = await createImageBitmap(file).catch(() => {
+    throw Error("這張照片無法讀取，請換一張（JPEG 或 PNG）。");
+  });
+  let side = 1280;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", attempt < 3 ? 0.82 - attempt * 0.1 : 0.6));
+    if (blob && blob.size <= MAX_PHOTO_BYTES) {
+      bitmap.close();
+      return blob;
+    }
+    if (attempt >= 2) side = Math.round(side * 0.8);
+  }
+  bitmap.close();
+  throw Error("照片太大，請換一張。");
+}
+async function sendPhoto(chart: Chart, key: string, date: string, photo: Blob | null) {
+  const headers = await accountHeaders();
+  const response = await fetch(`/api/charts/${chart.id}/photos/${key.replace(":", "-")}/${date}`, {
+    method: photo ? "PUT" : "DELETE",
+    headers: { ...headers, ...(photo ? { "Content-Type": "image/jpeg" } : {}) },
+    body: photo,
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(body.error || "照片沒有存好，請稍後再試。");
+  const saved = chartSchema.parse(body.chart);
+  replaceChart(saved);
+  rememberCharts();
+  return saved;
+}
+function photoUrl(chartId: string, id: string) {
+  let url = photoUrls.get(id);
+  if (!url) {
+    url = accountHeaders()
+      .then((headers) => fetch(`/api/charts/${chartId}/photos/${id}.jpg`, { headers }))
+      .then((r) => (r.ok ? r.blob() : Promise.reject(Error("photo"))))
+      .then((b) => URL.createObjectURL(b));
+    url.catch(() => photoUrls.delete(id));
+    photoUrls.set(id, url);
+  }
+  return url;
+}
+function photoThumb(c: Chart, id: string, label: string) {
+  return `<button type="button" class="photo-thumb" data-action="viewPhoto" data-chart="${c.id}" data-photo="${id}" aria-label="${escape(label)}的照片"><img alt="" data-chart="${c.id}" data-photo="${id}"></button>`;
+}
+/** Fills in photo thumbnails as they appear on the page. */
+function watchPhotos() {
+  const fill = () => {
+    for (const img of document.querySelectorAll<HTMLImageElement>("img[data-photo]:not([src])")) {
+      img.src = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+      photoUrl(img.dataset.chart!, img.dataset.photo!)
+        .then((u) => (img.src = u))
+        .catch(() => img.closest(".photo-thumb")?.classList.add("missing"));
+    }
+  };
+  new MutationObserver(fill).observe(document.body, { childList: true, subtree: true });
+  fill();
+}
+watchPhotos();
 
 function trialApi(path: string, init?: RequestInit) {
   const chart = readTrial();
@@ -829,6 +899,10 @@ function reportBlock(c: Chart) {
             .join("")}</div>`
         : ""
     }
+    ${(() => {
+      const photos = photosBetween(c, r.week, r.end).slice(0, 6);
+      return photos.length ? `<div class="report-photos"><h4>這週的照片</h4><div>${photos.map((p) => photoThumb(c, p.id, p.date)).join("")}</div></div>` : "";
+    })()}
     ${r.amounts.length ? `<p class="report-next"><b>這週的數量：</b>${r.amounts.map((a) => `${escape(a.title)} ${a.total} ${escape(a.unit)}`).join("、")}</p>` : ""}
     ${r.next.length ? `<p class="report-next"><b>接下來先做：</b>${r.next.map(escape).join("、")}</p>` : ""}
   </div>`;
@@ -1191,20 +1265,21 @@ function renderAtom() {
 function notesBlock(c: Chart, key: string, doneToday: boolean) {
   const notes = Object.fromEntries(actionNotes(c, key).map((n) => [n.date, n.text]));
   const amounts = c.amounts?.[key] ?? {};
-  const dates = [...new Set([...Object.keys(notes), ...Object.keys(amounts)])].sort().reverse();
+  const photos = c.photos?.[key] ?? {};
+  const dates = [...new Set([...Object.keys(notes), ...Object.keys(amounts), ...Object.keys(photos)])].sort().reverse();
   if (!dates.length && !doneToday) return "";
   const today = localDate();
-  const written = !!(c.notes?.[key]?.[today] || amounts[today]);
+  const written = !!(c.notes?.[key]?.[today] || amounts[today] || photos[today]);
   return `<div class="action-notes">
     <h4>紀錄</h4>
     ${dates
       .slice(0, 5)
       .map((d) => {
         const amount = amounts[d] ? `<b>${amounts[d][0]} ${escape(amounts[d][1])}</b>` : "";
-        return `<p><small>${d}</small>${amount}${amount && notes[d] ? " · " : ""}${notes[d] ? escape(notes[d]) : ""}</p>`;
+        return `<p${photos[d] ? ' class="with-photo"' : ""}>${photos[d] ? photoThumb(c, photos[d], d) : ""}<span><small>${d}</small>${amount}${amount && notes[d] ? " · " : ""}${notes[d] ? escape(notes[d]) : ""}</span></p>`;
       })
       .join("")}
-    ${doneToday ? `<button type="button" data-action="noteFor" data-chart="${c.id}" data-key="${key}">✎ ${written ? "修改今天的紀錄" : "記下數量或心得"}</button>` : ""}
+    ${doneToday ? `<button type="button" data-action="noteFor" data-chart="${c.id}" data-key="${key}">✎ ${written ? "修改今天的紀錄" : "記下數量、心得或照片"}</button>` : ""}
   </div>`;
 }
 function checkinSummary(c: Chart, key: string, atom: Atom, today: string, history: string[]) {
@@ -1708,6 +1783,7 @@ async function adopt() {
       notes: {},
       amounts: {},
       gifts: [],
+      photos: {},
       phaseExtension: 0,
       revision: 0,
       createdAt: now,
@@ -2412,6 +2488,12 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     }
     return;
   }
+  if (action === "viewPhoto") {
+    const url = await photoUrl(button.dataset.chart!, button.dataset.photo!).catch(() => "");
+    if (!url) return toast("照片暫時打不開，請稍後再試。");
+    show(modal("照片", `<img class="photo-full" src="${url}" alt="打卡照片">`, '<button data-action="close">關閉</button>'));
+    return;
+  }
   if (action === "noteFor") {
     const key = button.dataset.key!;
     const wish = charts.find((c) => c.id === button.dataset.chart) ?? current;
@@ -2420,10 +2502,18 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     if (!wish || !atom) return;
     const existing = wish.notes?.[key]?.[localDate()] ?? "";
     const amount = wish.amounts?.[key]?.[localDate()];
+    const photo = wish.photos?.[key]?.[localDate()];
+    const photoField = guest()
+      ? '<p class="note">登入後可以為打卡附上照片。</p>'
+      : `<label class="field"><span class="label">照片（選填，會縮小後私密保存，只有你看得到）</span><input id="notePhoto" type="file" accept="image/*"></label>${
+          photo
+            ? `<div class="note-photo-now">${photoThumb(wish, photo, "今天")}<label><input id="noteDropPhoto" type="checkbox"> 移除今天的照片</label></div>`
+            : ""
+        }`;
     show(
       modal(
         "記下這次打卡",
-        `<p class="note">${escape(atom.title)} · ${localDate()}</p><div class="context-fields"><label class="field"><span class="label">數量（選填）</span><input id="noteAmount" type="number" min="0" max="${AMOUNT_MAX}" step="any" inputmode="decimal" value="${amount?.[0] ?? ""}"></label><label class="field"><span class="label">單位</span><input id="noteUnit" maxlength="8" placeholder="公里、頁、分鐘" value="${escape(amount?.[1] ?? lastUnit(wish, key))}"></label></div><label class="field"><span class="label">做了什麼、感覺如何（選填，最多 ${NOTE_MAX} 字）</span><textarea id="noteText" maxlength="${NOTE_MAX}" rows="4" placeholder="例如：跑了 3 公里，比上週輕鬆">${escape(existing)}</textarea></label>`,
+        `<p class="note">${escape(atom.title)} · ${localDate()}</p><div class="context-fields"><label class="field"><span class="label">數量（選填）</span><input id="noteAmount" type="number" min="0" max="${AMOUNT_MAX}" step="any" inputmode="decimal" value="${amount?.[0] ?? ""}"></label><label class="field"><span class="label">單位</span><input id="noteUnit" maxlength="8" placeholder="公里、頁、分鐘" value="${escape(amount?.[1] ?? lastUnit(wish, key))}"></label></div><label class="field"><span class="label">做了什麼、感覺如何（選填，最多 ${NOTE_MAX} 字）</span><textarea id="noteText" maxlength="${NOTE_MAX}" rows="4" placeholder="例如：跑了 3 公里，比上週輕鬆">${escape(existing)}</textarea></label>${photoField}`,
         `<button data-action="close">取消</button><button class="primary" data-action="saveNote" data-chart="${wish.id}" data-key="${key}">儲存</button>`,
       ),
     );
@@ -2440,15 +2530,22 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     const raw = Number.parseFloat(($("#noteAmount") as HTMLInputElement).value);
     const amount = Number.isFinite(raw) ? Math.min(AMOUNT_MAX, Math.max(0, raw)) : 0;
     const unit = ($("#noteUnit") as HTMLInputElement).value.trim().slice(0, 8);
+    const picked = document.querySelector<HTMLInputElement>("#notePhoto")?.files?.[0];
+    const dropPhoto = !!document.querySelector<HTMLInputElement>("#noteDropPhoto")?.checked;
     button.setAttribute("disabled", "");
     try {
-      await sendCheckins(wish, [{ key, title: atom.title, date: localDate(), on: true, note, amount, unit }]);
+      const photo = picked ? await compressPhoto(picked) : null;
+      const saved = await sendCheckins(wish, [{ key, title: atom.title, date: localDate(), on: true, note, amount, unit }]);
+      if (photo || dropPhoto) {
+        if (offlineOwner) throw Error("目前離線，文字已記下；照片請連線後再附上。");
+        await sendPhoto(saved, key, localDate(), photo);
+      }
       celebration = [];
       justChecked = null;
       dialog.close();
       if (current) renderChart();
       else renderHome();
-      toast(note || amount ? "已記下。" : "已清除今天的紀錄。");
+      toast(note || amount || picked ? "已記下。" : "已清除今天的紀錄。");
     } finally {
       button.removeAttribute("disabled");
     }
