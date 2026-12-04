@@ -121,6 +121,8 @@ export function demoChart(): Chart {
     stale: [],
     retired: [],
     status: "active",
+    notes: {},
+    phaseExtension: 0,
     revision: 0,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),

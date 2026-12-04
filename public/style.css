@@ -2165,6 +2165,212 @@ dialog::backdrop {
   font-size: 12px;
   color: var(--dim);
 }
+/* Phase 8c: phase turns, notes, weekly report, archipelago */
+.phase-turn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  margin: 0 0 18px;
+  padding: 16px 18px;
+  border: 1px solid #d6aa62;
+  border-radius: 14px;
+  background: linear-gradient(135deg, color-mix(in srgb, #3a2c1f 40%, var(--surface)), var(--surface));
+}
+.phase-turn h2 {
+  margin: 0 0 4px;
+  font-family: var(--display-font);
+  font-size: 18px;
+  color: var(--heading);
+}
+.phase-turn p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+.phase-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.note-nudge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--amber) 12%, var(--surface-raised));
+  font-size: 13px;
+  color: var(--ink);
+}
+.action-notes {
+  margin-top: 14px;
+}
+.action-notes h4 {
+  margin: 0 0 6px;
+}
+.action-notes p,
+.report-notes p {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.action-notes small,
+.report-notes small {
+  font-size: 11px;
+  color: var(--dim);
+}
+.weekly-report {
+  margin: 4px 0 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface-raised);
+}
+.weekly-report h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  color: var(--heading);
+}
+.report-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.report-stats b {
+  color: var(--amber);
+  font-size: 16px;
+}
+.report-pillars {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.report-pillars li {
+  display: grid;
+  grid-template-columns: minmax(0, 7.5em) 1fr 2em;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.report-pillars span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.report-pillars i {
+  height: 6px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--border) 80%, transparent);
+  overflow: hidden;
+}
+.report-pillars em {
+  display: block;
+  height: 100%;
+  background: var(--amber);
+}
+.report-pillars b {
+  text-align: right;
+  color: var(--ink);
+}
+.report-notes {
+  margin-top: 10px;
+}
+.report-notes h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.report-next {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+.archipelago {
+  margin: 0 0 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px 18px;
+  background: var(--surface);
+}
+.arch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+}
+.arch-island {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 8px 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--surface-raised);
+  color: var(--ink);
+  text-align: center;
+  min-width: 0;
+}
+.arch-island:hover,
+.arch-island:focus-visible {
+  border-color: var(--amber);
+}
+.arch-island strong {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+}
+.arch-island small {
+  font-size: 11px;
+  color: var(--dim);
+}
+.arch-island[data-status="paused"] svg {
+  filter: grayscale(0.8) brightness(0.8);
+}
+.mini-island {
+  width: 100%;
+  max-width: 150px;
+}
+.mini-island .sea {
+  fill: color-mix(in srgb, #4a6a9a 30%, transparent);
+}
+.mini-island .land {
+  fill: #8a936b;
+  stroke: #5d6448;
+}
+.mini-island rect {
+  fill: #b8946a;
+}
+.mini-island rect.done {
+  fill: #d9b98a;
+  stroke: #ffcb77;
+  stroke-width: 0.6;
+}
+.mini-island rect.dim {
+  fill: #7c776f;
+}
+.mini-island .fire {
+  fill: #8a6d4a;
+}
+.mini-island .halo {
+  fill: transparent;
+}
+.mini-island[data-lit="true"] .fire {
+  fill: #ffb758;
+}
+.mini-island[data-lit="true"] .halo {
+  fill: color-mix(in srgb, #ff8e3e 30%, transparent);
+}
 .watch-panel {
   border-color: color-mix(in srgb, #6f7fb8 45%, var(--border));
   background: linear-gradient(160deg, color-mix(in srgb, #1d2340 22%, var(--surface)), var(--surface));

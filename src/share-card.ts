@@ -84,7 +84,24 @@ export async function drawShareCard(s: ShareSummary): Promise<Blob> {
   });
   y += 160;
 
-  const rowH = Math.min(84, (H - 170 - y) / Math.max(1, s.pillars.length));
+  // One year of check-ins, one square per day, above the footer.
+  const heatTop = H - 150 - 150;
+  if (s.year?.length) {
+    const cell = (W - pad * 2) / 53;
+    ctx.fillStyle = dim;
+    ctx.font = font(400, 24);
+    ctx.fillText(`一年累積 · ${s.activeDays} 天有打卡`, pad, heatTop);
+    const shades = ["#2b2838", "#6b5a3d", "#a07a45", "#d29c50", "#ffcb77"];
+    const level = (n: number) => (n === 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : n <= 5 ? 3 : 4);
+    s.year.forEach((n, i) => {
+      ctx.fillStyle = shades[level(n)];
+      ctx.beginPath();
+      ctx.roundRect(pad + Math.floor(i / 7) * cell, heatTop + 40 + (i % 7) * cell, cell - 3, cell - 3, 2);
+      ctx.fill();
+    });
+  }
+
+  const rowH = Math.min(84, ((s.year?.length ? heatTop - 24 : H - 170) - y) / Math.max(1, s.pillars.length));
   s.pillars.forEach((p, i) => {
     const top = y + i * rowH;
     ctx.fillStyle = ink;

@@ -118,6 +118,9 @@ const indexKey = z.string().regex(/^[0-7]$/);
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 /** Check-ins kept per action: about three years of a daily habit. */
 export const MAX_CHECKINS = 1200;
+export const NOTE_MAX = 280;
+/** Notes kept per action; the oldest go first. */
+const MAX_NOTES = 200;
 const retiredSchema = z.object({
   pillar: z.number().int().min(0).max(7),
   title: z.string().max(80),
@@ -151,6 +154,14 @@ export const chartSchema = z.object({
   // Check-in history of actions replaced by re-planning, so accumulated effort is never lost.
   retired: z.array(retiredSchema).max(512).default([]),
   stale: z.array(z.number().int().min(0).max(7)).default([]),
+  // A short note per check-in: what was done, how it felt.
+  notes: z
+    .record(z.string().regex(/^[0-7]:[0-7]$/), z.record(isoDate, z.string().max(NOTE_MAX)))
+    .default({}),
+  // The phase the user chose to work in; unset follows the earliest unfinished phase.
+  phase: z.number().int().min(1).max(3).optional(),
+  // Days added to the phase schedule by "extend two weeks".
+  phaseExtension: z.number().int().min(0).max(730).default(0),
   status: wishStatusSchema.default("active"),
   statusAt: z.string().datetime().optional(),
   // Public share link. Only the server sets this; saves from the client keep the stored value.
@@ -364,6 +375,8 @@ export function clearBranch(c: Chart, i: number) {
     if (k.startsWith(i + ":")) delete c.doneActions[k];
   for (const k of Object.keys(c.checkins ?? {}))
     if (k.startsWith(i + ":")) delete c.checkins[k];
+  for (const k of Object.keys(c.notes ?? {}))
+    if (k.startsWith(i + ":")) delete c.notes[k];
   c.stale = c.stale.filter((x) => x !== i);
 }
 export function applyCandidate(
@@ -472,9 +485,11 @@ export function todayActions(c: Chart, today: string, limit = 3): TodayItem[] {
   if (!due.length) return [];
   const phase = Math.min(...due.map(({ atom }) => atom.phase ?? 1));
   const ranked = due
-    .filter(({ atom }) => (atom.phase ?? 1) === phase)
+    .filter(({ atom, key }) => (c.phase ? inPlay(c, key, atom) : (atom.phase ?? 1) === phase))
     .sort(
       (a, b) =>
+        // With a chosen phase, its own actions come before ones carried over.
+        Number((a.atom.phase ?? 1) !== (c.phase ?? (a.atom.phase ?? 1))) - Number((b.atom.phase ?? 1) !== (c.phase ?? (b.atom.phase ?? 1))) ||
         Number(!!b.atom.startHere) - Number(!!a.atom.startHere) ||
         (a.atom.minutes ?? 999) - (b.atom.minutes ?? 999) ||
         a.pillar - b.pillar ||
@@ -570,6 +585,10 @@ export type ShareSummary = {
   week: number;
   streak: number;
   pillars: { title: string; done: number; total: number; percent: number }[];
+  /** Check-ins per day over the last year, oldest first, starting on a Monday. */
+  year: number[];
+  /** Days in that year with at least one check-in. */
+  activeDays: number;
 };
 /** Consecutive days, ending today or yesterday, with at least one check-in. */
 export function checkinStreak(c: Chart, today: string) {
@@ -608,6 +627,10 @@ export function shareSummary(c: Chart, today: string): ShareSummary {
     week: datesWithin(c, Object.keys(c.checkins), today, 7),
     streak: checkinStreak(c, today),
     pillars,
+    ...(() => {
+      const y = yearOfCheckins(checkinDates(c), today);
+      return { year: y.days.map((d) => d.count), activeDays: y.active };
+    })(),
   };
 }
 /** Lit on the island: one-time actions once done, habits only while checked in for the current period. */
@@ -634,6 +657,7 @@ export function setActive(chart: Chart, key: string, a: Atom, today: string, act
 }
 /** The phase the user is working in: the earliest phase with something left to do. */
 export function currentPhase(c: Chart, today: string) {
+  if (c.phase) return c.phase;
   let phase = 4;
   for (const [p, list] of Object.entries(c.expansions))
     list.forEach((a, j) => {
@@ -827,6 +851,8 @@ export const checkinOpSchema = z.object({
   title: z.string().max(80),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   on: z.boolean(),
+  // With on: true, sets (or, when empty, clears) the note for that day.
+  note: z.string().max(NOTE_MAX).optional(),
 });
 export type CheckinOp = z.infer<typeof checkinOpSchema>;
 /** The ops that turn one action on or off for `today`, the same way the checkbox does. */
@@ -856,9 +882,11 @@ export function applyCheckins(chart: Chart, ops: CheckinOp[]) {
       skipped++;
       continue;
     }
-    const before = JSON.stringify([c.checkins[op.key] ?? null, c.doneActions[op.key] ?? null]);
+    const state = () => JSON.stringify([c.checkins[op.key] ?? null, c.doneActions[op.key] ?? null, c.notes?.[op.key]?.[op.date] ?? null]);
+    const before = state();
     c = isHabit(atom) ? setCheckin(c, op.key, op.date, op.on) : setDone(c, op.key, op.date, op.on);
-    if (JSON.stringify([c.checkins[op.key] ?? null, c.doneActions[op.key] ?? null]) !== before) applied++;
+    if (!op.on || op.note !== undefined) c = setNote(c, op.key, op.date, op.on ? (op.note ?? "") : "");
+    if (state() !== before) applied++;
   }
   return { chart: c, applied, skipped };
 }
@@ -1100,5 +1128,135 @@ export function pillarOpenReview(c: Chart, p: number, today: string): PillarRevi
     pillar: p,
     title: c.subGoals[p]?.title ?? "",
     open: due.filter((a) => (a.phase ?? 1) === phase).map((a) => a.title).slice(0, 3),
+  };
+}
+
+// ── Phase 8c: notes, weekly report, phase transitions ──────────────────
+
+/** Sets (or, when empty, removes) the note of one check-in. */
+export function setNote(chart: Chart, key: string, date: string, text: string): Chart {
+  const note = text.trim().slice(0, NOTE_MAX);
+  const existing = chart.notes?.[key]?.[date];
+  if ((existing ?? "") === note) return chart;
+  const c = structuredClone(chart);
+  c.notes ??= {};
+  const day = { ...(c.notes[key] ?? {}) };
+  if (note) day[date] = note;
+  else delete day[date];
+  const kept = Object.keys(day).sort().slice(-MAX_NOTES);
+  const trimmed = Object.fromEntries(kept.map((d) => [d, day[d]]));
+  if (kept.length) c.notes[key] = trimmed;
+  else delete c.notes[key];
+  return c;
+}
+/** Notes of one action, newest first. */
+export function actionNotes(c: Chart, key: string) {
+  return Object.entries(c.notes?.[key] ?? {})
+    .map(([date, text]) => ({ date, text }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+}
+
+/** With a chosen phase: its own actions, plus unfinished one-time actions carried over from earlier phases. */
+function inPlay(c: Chart, key: string, a: Atom) {
+  const phase = a.phase ?? 1;
+  const chosen = c.phase ?? 1;
+  return phase === chosen || (phase < chosen && !isHabit(a) && !c.doneActions[key]);
+}
+/** The planned last day of a phase, counting from the start of the goal plus any extension. */
+export function phaseEnd(c: Chart, phase: number) {
+  const { start } = goalSpan(c);
+  let days = c.phaseExtension ?? 0;
+  for (let p = 1; p <= phase; p++) days += phaseDays(c, p);
+  return shiftDate(start, days);
+}
+export type PhaseTurn = { phase: number; next: number; end: string; done: number; total: number };
+/** When the working phase has run its time and a later phase exists: ask to move on or extend. */
+export function phaseTurn(c: Chart, today: string): PhaseTurn | null {
+  const phase = c.phase ?? 1;
+  if (phase >= 3) return null;
+  const actions = Object.entries(c.expansions).flatMap(([p, list]) => list.map((a, j) => ({ a, key: `${p}:${j}` })));
+  if (!actions.some(({ a }) => (a.phase ?? 1) > phase)) return null;
+  const end = phaseEnd(c, phase);
+  if (today < end) return null;
+  const mine = actions.filter(({ a }) => (a.phase ?? 1) === phase);
+  return { phase, next: phase + 1, end, done: mine.filter(({ a, key }) => isComplete(c, key, a)).length, total: mine.length };
+}
+/** Unlocks the next phase. Accumulated check-ins all stay. */
+export function advancePhase(chart: Chart): Chart {
+  return { ...structuredClone(chart), phase: Math.min(3, (chart.phase ?? 1) + 1) };
+}
+/** Gives the working phase more time. */
+export function extendPhase(chart: Chart, days = 14): Chart {
+  return { ...structuredClone(chart), phaseExtension: Math.min(730, (chart.phaseExtension ?? 0) + days) };
+}
+
+/** The chart as it stood at the end of `date`: later check-ins and completions removed. */
+export function chartAsOf(chart: Chart, date: string): Chart {
+  const c = structuredClone(chart);
+  for (const [key, dates] of Object.entries(c.checkins)) {
+    const kept = dates.filter((d) => d <= date);
+    if (kept.length) c.checkins[key] = kept;
+    else {
+      delete c.checkins[key];
+      delete c.doneActions[key];
+    }
+  }
+  c.retired = c.retired.map((r) => ({ ...r, dates: r.dates.filter((d) => d <= date) }));
+  return c;
+}
+export type WeeklyReport = {
+  week: string;
+  end: string;
+  /** Whether the week is still going (the report on its Sunday). */
+  ongoing: boolean;
+  checkins: number;
+  days: number;
+  lastWeek: number;
+  total: number;
+  percent: number;
+  /** Overall progress gained during the week, in points. */
+  gained: number;
+  pillars: { pillar: number; title: string; count: number }[];
+  notes: { date: string; title: string; text: string }[];
+  next: string[];
+};
+function checkinsIn(c: Chart, from: string, to: string) {
+  return checkinDates(c).filter((d) => d >= from && d <= to);
+}
+/**
+ * The weekly report: on Sunday the week now ending, otherwise the last full
+ * week. What was done, where the accumulation stands, and what comes next.
+ */
+export function weeklyReport(c: Chart, today: string): WeeklyReport | null {
+  const sunday = new Date(today + "T00:00:00Z").getUTCDay() === 0;
+  const week = sunday ? weekStart(today) : shiftDate(weekStart(today), -7);
+  const end = shiftDate(week, 6);
+  if (c.createdAt.slice(0, 10) > end || !Object.keys(c.expansions).length) return null;
+  const dates = checkinsIn(c, week, end);
+  const after = goalProgress(chartAsOf(c, end));
+  const before = goalProgress(chartAsOf(c, shiftDate(week, -1)));
+  const titleOf = (key: string) => {
+    const [p, j] = key.split(":");
+    return c.expansions[p]?.[+j]?.title ?? "";
+  };
+  return {
+    week,
+    end,
+    ongoing: sunday,
+    checkins: dates.length,
+    days: new Set(dates).size,
+    lastWeek: checkinsIn(c, shiftDate(week, -7), shiftDate(week, -1)).length,
+    total: after.checkins,
+    percent: after.percent,
+    gained: after.percent - before.percent,
+    pillars: expandedPillars(c).map((p) => ({ pillar: p, title: c.subGoals[p].title, count: pillarFire(c, p, week, end) })),
+    notes: Object.entries(c.notes ?? {})
+      .flatMap(([key, days]) =>
+        Object.entries(days)
+          .filter(([d]) => d >= week && d <= end)
+          .map(([date, text]) => ({ date, title: titleOf(key), text })),
+      )
+      .sort((a, b) => a.date.localeCompare(b.date)),
+    next: todayActions(c, today, 3).map((i) => i.atom.title),
   };
 }

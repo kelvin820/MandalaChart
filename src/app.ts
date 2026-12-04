@@ -43,6 +43,13 @@ import {
   toRepair,
   pillarOpenReview,
   RAID_HOUR,
+  weeklyReport,
+  pillarNeglected,
+  phaseTurn,
+  advancePhase,
+  extendPhase,
+  actionNotes,
+  NOTE_MAX,
   setWishStatus,
   todayAcross,
   weeklyLoad,
@@ -432,6 +439,7 @@ function renderHome() {
   ];
   app.innerHTML = `
     ${acrossPanel()}
+    ${archipelago()}
     <section class="hero">
       <div class="hero-copy">
         <h1>從一個願望，<br><em>走出下一步。</em></h1>
@@ -593,6 +601,7 @@ function acrossPanel() {
     : "";
   return `<section class="today-panel across-panel" aria-labelledby="acrossTitle">
     <div class="today-heading"><h2 id="acrossTitle" tabindex="-1">今天先做這幾件</h2><span>${today} · ${active.length} 個進行中的願望 · ${streakText(active.flatMap(checkinDates))}</span></div>
+    ${noteNudge()}
     ${body}
     ${warning}
     ${reminderRow()}
@@ -617,6 +626,51 @@ function statusButtons(c: Chart) {
   if (c.status === "archived") return b("active", "取消封存");
   return b("archived", "封存");
 }
+/** One wish as a small island: eight buildings that rise with each pillar, a fire lit by this week's check-ins. */
+function islandSvg(c: Chart) {
+  const today = localDate();
+  const p = progress(c);
+  const lit = checkinDates(c).some((d) => d >= weekStart(today) && d <= today);
+  const towers = c.subGoals
+    .map((_, i) => {
+      const a = ((i + 0.5) * Math.PI * 2) / 8;
+      const x = 60 + Math.cos(a) * 30,
+        y = 40 + Math.sin(a) * 15;
+      const pct = p.branches[i]?.total ? p.branches[i].percent : 0;
+      const h = 3 + (pct / 100) * 13;
+      const dim = c.expansions[i] && pillarNeglected(c, i, today);
+      return `<rect x="${(x - 3).toFixed(1)}" y="${(y - h).toFixed(1)}" width="6" height="${h.toFixed(1)}" rx="1" class="${pct >= 100 ? "done" : dim ? "dim" : ""}"/>`;
+    })
+    .join("");
+  const flame = 3 + (p.percent / 100) * 6;
+  return `<svg viewBox="0 0 120 72" aria-hidden="true" class="mini-island" data-lit="${lit}">
+    <ellipse cx="60" cy="44" rx="56" ry="24" class="sea"/>
+    <polygon points="34,30 48,22 72,22 86,30 86,48 72,57 48,57 34,48" class="land"/>
+    ${towers}
+    <circle cx="60" cy="38" r="${(flame + 5).toFixed(1)}" class="halo"/>
+    <circle cx="60" cy="38" r="${flame.toFixed(1)}" class="fire"/>
+  </svg>`;
+}
+/** Every wish at a glance as an archipelago; shown once there is more than one. */
+function archipelago() {
+  const shown = charts.filter((c) => c.status !== "archived").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  if (shown.length < 2 || loadError) return "";
+  return `<section class="archipelago" aria-labelledby="archTitle">
+    <div class="today-heading"><h2 id="archTitle">我的群島</h2><span>${shown.length} 座島 · 火光代表這週有打卡</span></div>
+    <div class="arch-grid">${shown
+      .slice(0, 12)
+      .map((c) => {
+        const p = progress(c);
+        const label = { active: "", paused: "暫停中", done: "成就館", archived: "" }[c.status ?? "active"];
+        return `<button type="button" class="arch-island" data-action="open" data-id="${c.id}" data-status="${c.status ?? "active"}">
+          ${islandSvg(c)}
+          <strong>${escape(c.islandName || c.goal)}</strong>
+          <small>${p.percent}% · 累積 ${p.checkins} 次${label ? ` · ${label}` : ""}</small>
+        </button>`;
+      })
+      .join("")}</div>
+  </section>`;
+}
 function savedGroups() {
   if (!charts.length) return '<div class="empty">還沒有建立目標。先寫下一個願望，或試用一張已填範例。</div>';
   const sorted = [...charts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -632,6 +686,27 @@ function savedGroups() {
     (archived.length ? `<details class="saved-archive"><summary>封存 ${archived.length} 張</summary>${list(archived)}</details>` : "")
   );
 }
+/** When the working phase has run its time: move on to the next phase or take two more weeks. */
+function phasePanel(c: Chart) {
+  const t = phaseTurn(c, localDate());
+  if (!t) return "";
+  return `<section class="phase-turn" aria-labelledby="phaseTitle">
+    <div>
+      <h2 id="phaseTitle">${phaseLabel[t.phase]}的時間到了</h2>
+      <p>原本預計到 ${t.end}，這個階段完成 ${t.done}/${t.total} 項。累積都會保留，選一個方式繼續：</p>
+    </div>
+    <div class="phase-actions">
+      <button type="button" class="amber" data-action="advancePhase">進入${phaseLabel[t.next]}，解鎖下一批行動 →</button>
+      <button type="button" data-action="extendPhase">再給這個階段兩週</button>
+    </div>
+  </section>`;
+}
+/** The last check-in made from Today, offering a one-line note until one is written. */
+let justChecked: { chart: string; key: string; title: string } | null = null;
+function noteNudge(chartId?: string) {
+  if (!justChecked || (chartId && justChecked.chart !== chartId)) return "";
+  return `<div class="note-nudge"><span>剛剛打卡：${escape(justChecked.title)}</span><button type="button" data-action="noteFor" data-chart="${justChecked.chart}" data-key="${justChecked.key}">✎ 寫一句心得</button></div>`;
+}
 function todayPanel(c: Chart) {
   const today = localDate();
   const items = todayActions(c, today);
@@ -641,6 +716,7 @@ function todayPanel(c: Chart) {
     : '<p class="note">今天該做的都完成了。明天再回來看看下一步。</p>';
   return `<section class="today-panel" aria-labelledby="todayTitle">
     <div class="today-heading"><h2 id="todayTitle" tabindex="-1">今天先做這幾件</h2><span>${today}</span></div>
+    ${noteNudge(c.id)}
     ${body}
     ${reminderRow()}
   </section>`;
@@ -707,6 +783,35 @@ function watchPanel(c: Chart) {
     ${preview}${report}${repairs}
   </section>`;
 }
+const shortDate = (d: string) => d.slice(5).replace("-", "/");
+/** The weekly report: what the week added, where the accumulation stands, what comes next. */
+function reportBlock(c: Chart) {
+  const r = weeklyReport(c, localDate());
+  if (!r) return "";
+  const diff = r.checkins - r.lastWeek;
+  const max = Math.max(1, ...r.pillars.map((p) => p.count));
+  return `<div class="weekly-report">
+    <h3>${r.ongoing ? "本週" : "上週"}週報 · ${shortDate(r.week)}–${shortDate(r.end)}</h3>
+    <div class="report-stats">
+      <span><b>${r.checkins}</b> 次打卡</span>
+      <span><b>${r.days}</b>/7 天有動</span>
+      <span>比前一週 ${diff >= 0 ? "+" : ""}${diff}</span>
+      <span>累積 <b>${r.total}</b> 次 · 整體 ${r.percent}%${r.gained > 0 ? `（+${r.gained}）` : ""}</span>
+    </div>
+    <ul class="report-pillars" role="list">${r.pillars
+      .map((p) => `<li><span>${escape(p.title)}</span><i><em style="width:${(p.count / max) * 100}%"></em></i><b>${p.count}</b></li>`)
+      .join("")}</ul>
+    ${
+      r.notes.length
+        ? `<div class="report-notes"><h4>這週寫下的心得</h4>${r.notes
+            .slice(-3)
+            .map((n) => `<p><small>${shortDate(n.date)} · ${escape(n.title)}</small>${escape(n.text)}</p>`)
+            .join("")}</div>`
+        : ""
+    }
+    ${r.next.length ? `<p class="report-next"><b>接下來先做：</b>${r.next.map(escape).join("、")}</p>` : ""}
+  </div>`;
+}
 function reviewPanel(c: Chart) {
   const r = weeklyReview(c, localDate());
   if (!r.expandedPillars) return "";
@@ -727,6 +832,7 @@ function reviewPanel(c: Chart) {
     : "";
   return `<section class="review-panel" aria-labelledby="reviewTitle">
     <div class="today-heading"><h2 id="reviewTitle">每週回顧</h2><span>近 7 天打卡 ${r.checkins} 次 · 有進度的支柱 ${r.activePillars}/${r.expandedPillars}</span></div>
+    ${reportBlock(c)}
     ${stuck || '<p class="note">沒有卡住的支柱。保持這個節奏就好。</p>'}
   </section>`;
 }
@@ -861,7 +967,7 @@ function renderChart() {
       .join("") || "<span>尚未設定定位資訊，可隨時編輯目標補充。</span>"
   }</div></div><div class="chart-progress">${progressHeading(c, p)}<div class="progress-track" role="progressbar" aria-label="整體進度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.percent}"><i style="width:${p.percent}%"></i></div></div></div>
     ${c.stale.length ? '<div class="stale-warning">上層目標或支柱已修改，部分行動需要重新檢查。舊內容仍保留，確認適用或重新生成後即可更新。</div>' : ""}
-    ${selected === null && !wholeBoard ? (isActiveWish(c) ? todayPanel(c) + watchPanel(c) + reviewPanel(c) : statusPanel(c)) : ""}
+    ${selected === null && !wholeBoard ? (isActiveWish(c) ? phasePanel(c) + todayPanel(c) + watchPanel(c) + reviewPanel(c) : statusPanel(c)) : ""}
     <div class="chart-layout">
       <section>${selected !== null ? '<div id="branchArea"></div>' : wholeBoard ? renderWholeBoard(c) : overviewGrid(c, p.branches)}</section>
       <aside class="chart-aside">
@@ -1051,6 +1157,7 @@ function renderAtom() {
       <p>${escape(atom.detail)}</p>
       <div class="criterion"><b>${atom.kind === "capability" ? "驗證標準" : "完成標準"}</b>${escape(atom.criterion)}</div>
       ${habit ? checkinSummary(c, key, atom, today, history) : ""}
+      ${notesBlock(c, key, done)}
     </div>
     <div class="detail-panel-actions">
       <button type="button" data-action="toggleDone" class="${done ? "" : "amber"}" aria-pressed="${done}">${habit ? (done ? "取消今天打卡" : "✓ 今天打卡") : done ? "取消完成標記" : "✓ 標記完成"}</button>
@@ -1060,6 +1167,18 @@ function renderAtom() {
   positionDetailPanel();
 }
 
+function notesBlock(c: Chart, key: string, doneToday: boolean) {
+  const notes = actionNotes(c, key);
+  if (!notes.length && !doneToday) return "";
+  return `<div class="action-notes">
+    <h4>心得</h4>
+    ${notes
+      .slice(0, 5)
+      .map((n) => `<p><small>${n.date}</small>${escape(n.text)}</p>`)
+      .join("")}
+    ${doneToday ? `<button type="button" data-action="noteFor" data-chart="${c.id}" data-key="${key}">✎ ${c.notes?.[key]?.[localDate()] ? "修改今天的心得" : "寫下今天的心得"}</button>` : ""}
+  </div>`;
+}
 function checkinSummary(c: Chart, key: string, atom: Atom, today: string, history: string[]) {
   const { count, target, ratio, complete } = actionProgress(c, key, atom);
   return `<div class="checkin-history">
@@ -1558,6 +1677,8 @@ async function adopt() {
       stale: [],
       retired: [],
       status: "active",
+      notes: {},
+      phaseExtension: 0,
       revision: 0,
       createdAt: now,
       updatedAt: now,
@@ -2227,6 +2348,64 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     );
     return;
   }
+  if (action === "advancePhase" || action === "extendPhase") {
+    const c = current!;
+    const t = phaseTurn(c, localDate());
+    if (!t) return;
+    button.setAttribute("disabled", "");
+    try {
+      const saved = await saveChart(action === "advancePhase" ? advancePhase(c) : extendPhase(c));
+      renderChart();
+      toast(
+        action === "advancePhase"
+          ? `已進入${phaseLabel[t.next]}。今天的清單換成這個階段的行動，之前的累積都還在。`
+          : "已延長兩週。慢一點沒關係，累積還在。",
+      );
+      void saved;
+    } catch (error) {
+      button.removeAttribute("disabled");
+      throw error;
+    }
+    return;
+  }
+  if (action === "noteFor") {
+    const key = button.dataset.key!;
+    const wish = charts.find((c) => c.id === button.dataset.chart) ?? current;
+    const [p, a] = key.split(":").map(Number);
+    const atom = wish?.expansions[p]?.[a];
+    if (!wish || !atom) return;
+    const existing = wish.notes?.[key]?.[localDate()] ?? "";
+    show(
+      modal(
+        "寫一句心得",
+        `<p class="note">${escape(atom.title)} · ${localDate()}</p><label class="field"><span class="label">做了什麼、感覺如何（選填，最多 ${NOTE_MAX} 字）</span><textarea id="noteText" maxlength="${NOTE_MAX}" rows="4" placeholder="例如：跑了 3 公里，比上週輕鬆">${escape(existing)}</textarea></label>`,
+        `<button data-action="close">取消</button><button class="primary" data-action="saveNote" data-chart="${wish.id}" data-key="${key}">儲存心得</button>`,
+      ),
+    );
+    document.querySelector<HTMLTextAreaElement>("#noteText")?.focus();
+    return;
+  }
+  if (action === "saveNote") {
+    const key = button.dataset.key!;
+    const wish = charts.find((c) => c.id === button.dataset.chart) ?? current;
+    const [p, a] = key.split(":").map(Number);
+    const atom = wish?.expansions[p]?.[a];
+    if (!wish || !atom) return;
+    const note = ($("#noteText") as HTMLTextAreaElement).value.trim().slice(0, NOTE_MAX);
+    button.setAttribute("disabled", "");
+    try {
+      await sendCheckins(wish, [{ key, title: atom.title, date: localDate(), on: true, note }]);
+      celebration = [];
+      justChecked = null;
+      dialog.close();
+      if (current) renderChart();
+      else renderHome();
+      toast(note ? "心得已記下。" : "已清除今天的心得。");
+    } finally {
+      button.removeAttribute("disabled");
+    }
+    return;
+  }
   if (action === "checkin") {
     const key = button.dataset.key!;
     const [p, a] = key.split(":").map(Number);
@@ -2237,6 +2416,7 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     const today = localDate();
     try {
       await sendCheckins(wish, checkinOps(wish, key, atom, today, true));
+      justChecked = { chart: wish.id, key, title: atom.title };
       if (current) renderChart();
       else renderHome();
       toast(isHabit(atom) ? `已打卡：${atom.title}` : `已完成：${atom.title}`);
