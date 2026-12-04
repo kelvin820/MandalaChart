@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   pillarsOutput,
   pillarOutput,
+  modelShrinkOutput,
   modelAtomsOutput,
   makeBranchesPrompt,
   generationPrompt,
@@ -154,7 +155,9 @@ export async function completeStructured(
       ? pillarOutput
       : input.operation === "expand"
         ? modelAtomsOutput
-        : pillarsOutput;
+        : input.operation === "shrink"
+          ? modelShrinkOutput
+          : pillarsOutput;
   const signal = AbortSignal.timeout(
     input.full ? 180_000 : config.provider === "nvidia" ? 90_000 : 180_000,
   );
@@ -230,6 +233,8 @@ export async function completeStructured(
     return { ...first, actions: finishActions(second.actions, input.weeklyHours) };
   }
   const result = await ask(prompt, schema);
+  if (input.operation === "shrink" && "options" in result)
+    return { options: result.options.map((a) => ({ ...a, phase: 1, startHere: false })) };
   return input.operation === "expand" && "actions" in result
     ? { actions: finishActions(result.actions, input.weeklyHours) }
     : result;

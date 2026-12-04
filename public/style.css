@@ -2627,3 +2627,57 @@ dialog::backdrop {
   margin: 0 auto;
   border-radius: 10px;
 }
+
+/* AI: make a stuck action smaller */
+.shrink-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 0;
+}
+.shrink-chips button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  font-size: 12px;
+  text-align: left;
+}
+.shrink-chips button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.shrink-chips button b {
+  flex: none;
+  color: var(--amber);
+  font-weight: 600;
+}
+.shrink-options {
+  display: grid;
+  gap: 10px;
+}
+.shrink-option {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-raised);
+}
+.shrink-option h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.shrink-option p {
+  margin: 0;
+  font-size: 13px;
+}
+.shrink-option small {
+  color: var(--dim);
+}
+.shrink-option button {
+  justify-self: start;
+}

@@ -53,6 +53,8 @@ import {
   AMOUNT_MAX,
   lastUnit,
   photosBetween,
+  replaceAtom,
+  shrinkOutput,
   repairNeed,
   heldStreak,
   setChallenge,
@@ -861,9 +863,9 @@ function watchPanel(c: Chart) {
         <div>
           <small>支柱 0${i + 1} · 待修補 · 在這個支柱打 ${need} 次卡就修好</small>
           <strong>${escape(r.title)}</strong>
-          ${r.open.length ? `<span>還沒做：${escape(r.open.join("、"))}</span>` : ""}
+          ${r.open.length ? `<span>還沒做：</span>${shrinkChips(c, r.keys)}` : ""}
         </div>
-        <button type="button" data-action="reviewPillar" data-index="${i}">換成更小的行動 ↗</button>
+        <button type="button" data-action="reviewPillar" data-index="${i}">重拆整個支柱 ↗</button>
       </li>`;
         })
         .join("")}</ul>`
@@ -875,6 +877,91 @@ function watchPanel(c: Chart) {
 }
 const shortDate = (d: string) => d.slice(5).replace("-", "/");
 /** The weekly report: what the week added, where the accumulation stands, what comes next. */
+/** One button per stuck action: AI suggests smaller versions of just that action. */
+function shrinkChips(c: Chart, keys: string[]) {
+  return `<p class="shrink-chips">${keys
+    .map((key) => {
+      const [p, a] = key.split(":").map(Number);
+      const atom = c.expansions[p]?.[a];
+      return atom
+        ? `<button type="button" data-action="shrinkAction" data-key="${key}" aria-label="用 AI 把「${escape(atom.title)}」換小"><span>${escape(atom.title)}</span><b>✨ 換小</b></button>`
+        : "";
+    })
+    .join("")}</p>`;
+}
+let shrinking: { chart: string; key: string; requestId: string; options: Atom[] } | null = null;
+function shrinkCards(options: Atom[]) {
+  return `<div class="shrink-options">${options
+    .map(
+      (o, i) => `<article class="shrink-option">
+        <h3>${escape(o.title)}</h3>
+        <p>${escape(o.detail)}</p>
+        <small>${o.minutes ? `約 ${o.minutes} 分鐘` : ""}${o.minutes && o.frequency ? " · " : ""}${o.frequency ? frequencyLabel[o.frequency] : ""}</small>
+        <div class="criterion"><b>完成標準</b>${escape(o.criterion)}</div>
+        <button type="button" class="primary" data-action="pickShrink" data-index="${i}">換成這個</button>
+      </article>`,
+    )
+    .join("")}</div>`;
+}
+async function askShrink(c: Chart, key: string) {
+  const [p, a] = key.split(":").map(Number);
+  const atom = c.expansions[p]?.[a];
+  if (!atom) return;
+  const requestId = crypto.randomUUID();
+  shrinking = { chart: c.id, key, requestId, options: [] };
+  show(
+    modal(
+      "把這項行動換小",
+      `<p class="note">${escape(atom.title)}</p><p role="status" id="shrinkStatus">AI 正在想三個更容易開始的版本…</p>`,
+      '<button data-action="close">取消</button>',
+    ),
+  );
+  const status = (s: string) => {
+    const el = document.querySelector("#shrinkStatus");
+    if (el && shrinking?.requestId === requestId) el.textContent = s;
+  };
+  try {
+    let job = await api("/api/generations", {
+      method: "POST",
+      body: JSON.stringify({
+        requestId,
+        ...(cloud ? { chartId: c.id } : {}),
+        operation: "shrink",
+        goal: c.goal,
+        deadline: c.deadline,
+        currentState: c.currentState,
+        constraints: c.constraints,
+        ...(c.weeklyHours !== undefined ? { weeklyHours: c.weeklyHours } : {}),
+        ...(c.targetDate ? { targetDate: c.targetDate } : {}),
+        note: "",
+        subGoals: c.subGoals,
+        index: p,
+        atom: a,
+        actions: c.expansions[p],
+      }),
+    });
+    for (let i = 0; job.state === "pending" && i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 2500));
+      if (shrinking?.requestId !== requestId) return;
+      job = await api("/api/generations/" + requestId);
+    }
+    if (shrinking?.requestId !== requestId) return;
+    if (job.state !== "succeeded") return status(job.error || "AI 這次沒有想出來，原本的行動沒有變。請稍後再試。");
+    const options = shrinkOutput.parse(job.payload).options;
+    shrinking.options = options;
+    if (!dialog.open) return;
+    show(
+      modal(
+        "選一個更小的版本",
+        `<p class="note">原本：${escape(atom.title)}${atom.minutes ? `（約 ${atom.minutes} 分鐘）` : ""}。換掉後，舊行動的打卡次數仍算在累積裡。</p>${shrinkCards(options)}`,
+        '<button data-action="close">保留原本的</button>',
+      ),
+    );
+  } catch (error) {
+    status((error as Error).message || "AI 這次沒有想出來，原本的行動沒有變。");
+  }
+}
+
 function reportBlock(c: Chart) {
   const r = weeklyReport(c, localDate());
   if (!r) return "";
@@ -918,9 +1005,9 @@ function reviewPanel(c: Chart) {
         <div>
           <small>支柱 0${p.pillar + 1} · ${STUCK_DAYS} 天沒有打卡</small>
           <strong>${escape(p.title)}</strong>
-          <span>卡在：${escape(p.open.join("、"))}</span>
+          <span>卡在：</span>${shrinkChips(c, p.keys)}
         </div>
-        <button type="button" data-action="reviewPillar" data-index="${p.pillar}">換成更小的行動 ↗</button>
+        <button type="button" data-action="reviewPillar" data-index="${p.pillar}">重拆整個支柱 ↗</button>
       </li>`,
         )
         .join("")}</ul>${r.stuck.length > 3 ? `<p class="note">另有 ${r.stuck.length - 3} 個支柱也很久沒進度，先從上面這幾個開始。</p>` : ""}`
@@ -1392,7 +1479,7 @@ function openChart(id: string) {
   window.scrollTo({ top: 0, behavior: "instant" });
 }
 type Pending = {
-  input: Generation;
+  input: Generation & { operation: Operation };
   base: Chart | null;
   context?: Context;
   createdAt: number;
@@ -1452,7 +1539,7 @@ function openPrompt(op: Operation) {
   else renderPrompt();
 }
 /** The same prompts the server will build, plus the JSON shape for external models. */
-function promptPreview(input: Generation) {
+function promptPreview(input: Pending["input"]) {
   const prompt = generationPrompt(input);
   return {
     system: prompt.system,
@@ -2482,6 +2569,29 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
       await saveChart(setChallenge(c, on, localDate()));
       renderChart();
       toast(on ? "挑戰模式從這週開始。守不住也不會拆掉建築，只是修補要多一次。" : "回到溫和模式，從這週開始。");
+    } catch (error) {
+      button.removeAttribute("disabled");
+      throw error;
+    }
+    return;
+  }
+  if (action === "shrinkAction") {
+    if (guest()) return showLimit("TRIAL_LIMIT");
+    if (!ready) return toast("AI 尚未完成連線，可以先用「重拆整個支柱」複製 Prompt 到外部模型。");
+    await askShrink(current!, button.dataset.key!);
+    return;
+  }
+  if (action === "pickShrink") {
+    const pick = shrinking?.options[Number(button.dataset.index)];
+    const c = charts.find((x) => x.id === shrinking?.chart);
+    if (!pick || !c || !shrinking) return;
+    button.setAttribute("disabled", "");
+    try {
+      await saveChart(replaceAtom(c, shrinking.key, pick, localDate()));
+      shrinking = null;
+      dialog.close();
+      renderChart();
+      toast(`已換成「${pick.title}」。今天就從這裡開始。`);
     } catch (error) {
       button.removeAttribute("disabled");
       throw error;
