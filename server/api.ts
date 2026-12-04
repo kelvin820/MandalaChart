@@ -130,6 +130,8 @@ export async function api(
           ...body.chart,
           // Only the share endpoints change sharing; imports and edits cannot set a token.
           share: existing?.share,
+          // Partner firelight is only added by the share page.
+          gifts: existing?.gifts ?? [],
           revision: body.expected === null ? 0 : body.expected + 1,
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,

@@ -92,3 +92,19 @@ test("分享卡帶一年熱力圖", () => {
   assert.equal(s.year.reduce((a, b) => a + b, 0), 1);
   assert.equal(s.activeDays, 1);
 });
+
+test("打卡數量：跟著 op 記錄、週報按行動與單位加總、取消打卡一起移除", () => {
+  let c = base();
+  const title = c.expansions[0][0].title;
+  c = applyCheckins(c, [
+    { key: "0:0", title, date: "2026-11-24", on: true, amount: 3, unit: "公里" },
+    { key: "0:0", title, date: "2026-11-26", on: true, amount: 4.5, unit: "公里" },
+  ]).chart;
+  assert.deepEqual(c.amounts["0:0"]["2026-11-26"], [4.5, "公里"]);
+  const r = weeklyReport(c, "2026-11-30")!;
+  assert.deepEqual(r.amounts, [{ key: "0:0", title, unit: "公里", total: 7.5 }]);
+  c = applyCheckins(c, [{ key: "0:0", title, date: "2026-11-26", on: false }]).chart;
+  assert.deepEqual(Object.keys(c.amounts["0:0"]), ["2026-11-24"]);
+  c = applyCheckins(c, [{ key: "0:0", title, date: "2026-11-24", on: true, amount: 0 }]).chart;
+  assert.equal(c.amounts["0:0"], undefined, "zero clears");
+});

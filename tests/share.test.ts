@@ -160,3 +160,38 @@ test("公開分享：代碼格式不符或不支援的方法不會查詢資料",
   assert.equal((await api(req("/s/short"), {}, store, null)).status, 401, "not a share route, so it needs sign-in");
   assert.equal((await api(req(`/s/${"B".repeat(22)}`, "POST"), {}, store, null)).status, 405);
 });
+
+test("夥伴火光：分享頁送出，每人每天一次，只接受同源表單，存檔不會蓋掉", async () => {
+  const { store, chart } = await setup();
+  const shared = ((await (await api(req(`/api/charts/${chart.id}/share`, "POST"), {}, store, "owner")).json()) as any).chart;
+  const token = shared.share.token;
+  const fire = (headers: Record<string, string>, name = "小美") =>
+    api(
+      new Request(`${origin}/s/${token}/fire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers },
+        body: new URLSearchParams({ from: name }).toString(),
+      }),
+      {},
+      store,
+      null,
+    );
+  assert.equal((await fire({})).status, 403, "no origin");
+  assert.equal((await fire({ Origin: "https://evil.example" })).status, 403);
+  const first = await fire({ Origin: origin });
+  assert.equal(first.status, 303);
+  assert.equal(first.headers.get("Location"), `/s/${token}?fire=sent`);
+  const cookie = first.headers.get("Set-Cookie")!.split(";")[0];
+  const again = await fire({ Origin: origin, Cookie: cookie });
+  assert.equal(again.headers.get("Location"), `/s/${token}?fire=already`);
+  const owned = ((await (await api(req(`/api/charts/${chart.id}`), {}, store, "owner")).json()) as any).chart;
+  assert.equal(owned.gifts.length, 1);
+  assert.equal(owned.gifts[0].from, "小美");
+  assert.equal(owned.revision, shared.revision, "a gift keeps the revision so open editors can save");
+  // The owner's next save keeps the gift, even from a copy without it.
+  const saved = await api(req("/api/charts", "PUT", { chart: { ...owned, gifts: [] }, expected: owned.revision }), {}, store, "owner");
+  assert.equal(((await saved.json()) as any).chart.gifts.length, 1);
+  const page = await (await api(req(`/s/${token}?fire=sent`), {}, store, null)).text();
+  assert.match(page, /火光送到了/);
+  assert.match(page, /這週已收到 1 份/);
+});

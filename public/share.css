@@ -133,3 +133,49 @@ body {
     font-size: 22px;
   }
 }
+.share-fire {
+  margin-top: 28px;
+  padding: 16px 18px;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, #3a2c1f 35%, transparent);
+}
+.share-fire h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  color: var(--heading);
+}
+.share-fire p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.share-fire .share-fire-status {
+  color: var(--amber);
+  font-weight: 600;
+}
+.share-fire form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.share-fire input {
+  flex: 1 1 160px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+}
+.share-fire button {
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--amber);
+  color: #1b1626;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}

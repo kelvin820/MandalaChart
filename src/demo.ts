@@ -122,6 +122,8 @@ export function demoChart(): Chart {
     retired: [],
     status: "active",
     notes: {},
+    amounts: {},
+    gifts: [],
     phaseExtension: 0,
     revision: 0,
     createdAt: new Date().toISOString(),

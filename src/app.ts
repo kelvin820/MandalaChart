@@ -50,6 +50,13 @@ import {
   extendPhase,
   actionNotes,
   NOTE_MAX,
+  AMOUNT_MAX,
+  lastUnit,
+  repairNeed,
+  heldStreak,
+  setChallenge,
+  giftsThisWeek,
+  GIFTS_PER_WEEK,
   setWishStatus,
   todayAcross,
   weeklyLoad,
@@ -705,7 +712,7 @@ function phasePanel(c: Chart) {
 let justChecked: { chart: string; key: string; title: string } | null = null;
 function noteNudge(chartId?: string) {
   if (!justChecked || (chartId && justChecked.chart !== chartId)) return "";
-  return `<div class="note-nudge"><span>剛剛打卡：${escape(justChecked.title)}</span><button type="button" data-action="noteFor" data-chart="${justChecked.chart}" data-key="${justChecked.key}">✎ 寫一句心得</button></div>`;
+  return `<div class="note-nudge"><span>剛剛打卡：${escape(justChecked.title)}</span><button type="button" data-action="noteFor" data-chart="${justChecked.chart}" data-key="${justChecked.key}">✎ 記下數量或心得</button></div>`;
 }
 function todayPanel(c: Chart) {
   const today = localDate();
@@ -743,6 +750,19 @@ function watchPanel(c: Chart) {
   const played = raidTonightPlayed(now);
   const last = latestRaid(c, now);
   const pending = played ? week.breached : toRepair(c, today);
+  const need = played ? (week.challenge ? 2 : 1) : repairNeed(c, today);
+  const streak = heldStreak(c, now);
+  const gifts = giftsThisWeek(c, today);
+  const givers = [...new Set(gifts.map((g) => g.from).filter(Boolean))] as string[];
+  const fire = gifts.length
+    ? `<p class="watch-gifts">🔥 夥伴這週送來 ${gifts.length} 份火光${givers.length ? `（${givers.slice(0, 3).map(escape).join("、")}）` : ""}，其中 ${Math.min(GIFTS_PER_WEEK, gifts.length)} 份算進防守。</p>`
+    : c.share
+      ? '<p class="watch-gifts">把公開連結傳給夥伴，他們可以在連結頁送火光給你，每週最多 3 份算進防守。</p>'
+      : "";
+  const mode = `<div class="watch-mode">
+      <span>${streak ? `連續守住 ${streak} 週 · ` : ""}${c.challengeSince ? "挑戰模式：暗潮跟上你的平常節奏、會從所有安靜的支柱進攻，修補要打 2 次卡" : "溫和模式：暗潮只有平常的八成，輸了也只留下待修補"}</span>
+      <button type="button" data-action="toggleChallenge">${c.challengeSince ? "回到溫和模式" : "開啟挑戰模式"}</button>
+    </div>`;
   const p = progress(c);
   const canWatch = p.expanded === 8 && !c.stale.length;
   const fill = Math.min(100, Math.round((week.defense / week.attack) * 100));
@@ -769,7 +789,7 @@ function watchPanel(c: Chart) {
           const r = pillarOpenReview(c, i, today);
           return `<li class="review-item">
         <div>
-          <small>支柱 0${i + 1} · 待修補 · 在這個支柱打一次卡就修好</small>
+          <small>支柱 0${i + 1} · 待修補 · 在這個支柱打 ${need} 次卡就修好</small>
           <strong>${escape(r.title)}</strong>
           ${r.open.length ? `<span>還沒做：${escape(r.open.join("、"))}</span>` : ""}
         </div>
@@ -780,7 +800,7 @@ function watchPanel(c: Chart) {
     : "";
   return `<section class="review-panel watch-panel" aria-labelledby="watchTitle">
     <div class="today-heading"><h2 id="watchTitle">守夜</h2><span>白天打卡添火光，週日夜裡守島</span></div>
-    ${preview}${report}${repairs}
+    ${preview}${report}${repairs}${fire}${mode}
   </section>`;
 }
 const shortDate = (d: string) => d.slice(5).replace("-", "/");
@@ -809,6 +829,7 @@ function reportBlock(c: Chart) {
             .join("")}</div>`
         : ""
     }
+    ${r.amounts.length ? `<p class="report-next"><b>這週的數量：</b>${r.amounts.map((a) => `${escape(a.title)} ${a.total} ${escape(a.unit)}`).join("、")}</p>` : ""}
     ${r.next.length ? `<p class="report-next"><b>接下來先做：</b>${r.next.map(escape).join("、")}</p>` : ""}
   </div>`;
 }
@@ -1168,15 +1189,22 @@ function renderAtom() {
 }
 
 function notesBlock(c: Chart, key: string, doneToday: boolean) {
-  const notes = actionNotes(c, key);
-  if (!notes.length && !doneToday) return "";
+  const notes = Object.fromEntries(actionNotes(c, key).map((n) => [n.date, n.text]));
+  const amounts = c.amounts?.[key] ?? {};
+  const dates = [...new Set([...Object.keys(notes), ...Object.keys(amounts)])].sort().reverse();
+  if (!dates.length && !doneToday) return "";
+  const today = localDate();
+  const written = !!(c.notes?.[key]?.[today] || amounts[today]);
   return `<div class="action-notes">
-    <h4>心得</h4>
-    ${notes
+    <h4>紀錄</h4>
+    ${dates
       .slice(0, 5)
-      .map((n) => `<p><small>${n.date}</small>${escape(n.text)}</p>`)
+      .map((d) => {
+        const amount = amounts[d] ? `<b>${amounts[d][0]} ${escape(amounts[d][1])}</b>` : "";
+        return `<p><small>${d}</small>${amount}${amount && notes[d] ? " · " : ""}${notes[d] ? escape(notes[d]) : ""}</p>`;
+      })
       .join("")}
-    ${doneToday ? `<button type="button" data-action="noteFor" data-chart="${c.id}" data-key="${key}">✎ ${c.notes?.[key]?.[localDate()] ? "修改今天的心得" : "寫下今天的心得"}</button>` : ""}
+    ${doneToday ? `<button type="button" data-action="noteFor" data-chart="${c.id}" data-key="${key}">✎ ${written ? "修改今天的紀錄" : "記下數量或心得"}</button>` : ""}
   </div>`;
 }
 function checkinSummary(c: Chart, key: string, atom: Atom, today: string, history: string[]) {
@@ -1678,6 +1706,8 @@ async function adopt() {
       retired: [],
       status: "active",
       notes: {},
+      amounts: {},
+      gifts: [],
       phaseExtension: 0,
       revision: 0,
       createdAt: now,
@@ -2368,6 +2398,20 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     }
     return;
   }
+  if (action === "toggleChallenge") {
+    const c = current!;
+    const on = !c.challengeSince;
+    button.setAttribute("disabled", "");
+    try {
+      await saveChart(setChallenge(c, on, localDate()));
+      renderChart();
+      toast(on ? "挑戰模式從這週開始。守不住也不會拆掉建築，只是修補要多一次。" : "回到溫和模式，從這週開始。");
+    } catch (error) {
+      button.removeAttribute("disabled");
+      throw error;
+    }
+    return;
+  }
   if (action === "noteFor") {
     const key = button.dataset.key!;
     const wish = charts.find((c) => c.id === button.dataset.chart) ?? current;
@@ -2375,14 +2419,15 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     const atom = wish?.expansions[p]?.[a];
     if (!wish || !atom) return;
     const existing = wish.notes?.[key]?.[localDate()] ?? "";
+    const amount = wish.amounts?.[key]?.[localDate()];
     show(
       modal(
-        "寫一句心得",
-        `<p class="note">${escape(atom.title)} · ${localDate()}</p><label class="field"><span class="label">做了什麼、感覺如何（選填，最多 ${NOTE_MAX} 字）</span><textarea id="noteText" maxlength="${NOTE_MAX}" rows="4" placeholder="例如：跑了 3 公里，比上週輕鬆">${escape(existing)}</textarea></label>`,
-        `<button data-action="close">取消</button><button class="primary" data-action="saveNote" data-chart="${wish.id}" data-key="${key}">儲存心得</button>`,
+        "記下這次打卡",
+        `<p class="note">${escape(atom.title)} · ${localDate()}</p><div class="context-fields"><label class="field"><span class="label">數量（選填）</span><input id="noteAmount" type="number" min="0" max="${AMOUNT_MAX}" step="any" inputmode="decimal" value="${amount?.[0] ?? ""}"></label><label class="field"><span class="label">單位</span><input id="noteUnit" maxlength="8" placeholder="公里、頁、分鐘" value="${escape(amount?.[1] ?? lastUnit(wish, key))}"></label></div><label class="field"><span class="label">做了什麼、感覺如何（選填，最多 ${NOTE_MAX} 字）</span><textarea id="noteText" maxlength="${NOTE_MAX}" rows="4" placeholder="例如：跑了 3 公里，比上週輕鬆">${escape(existing)}</textarea></label>`,
+        `<button data-action="close">取消</button><button class="primary" data-action="saveNote" data-chart="${wish.id}" data-key="${key}">儲存</button>`,
       ),
     );
-    document.querySelector<HTMLTextAreaElement>("#noteText")?.focus();
+    document.querySelector<HTMLInputElement>("#noteAmount")?.focus();
     return;
   }
   if (action === "saveNote") {
@@ -2392,15 +2437,18 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
     const atom = wish?.expansions[p]?.[a];
     if (!wish || !atom) return;
     const note = ($("#noteText") as HTMLTextAreaElement).value.trim().slice(0, NOTE_MAX);
+    const raw = Number.parseFloat(($("#noteAmount") as HTMLInputElement).value);
+    const amount = Number.isFinite(raw) ? Math.min(AMOUNT_MAX, Math.max(0, raw)) : 0;
+    const unit = ($("#noteUnit") as HTMLInputElement).value.trim().slice(0, 8);
     button.setAttribute("disabled", "");
     try {
-      await sendCheckins(wish, [{ key, title: atom.title, date: localDate(), on: true, note }]);
+      await sendCheckins(wish, [{ key, title: atom.title, date: localDate(), on: true, note, amount, unit }]);
       celebration = [];
       justChecked = null;
       dialog.close();
       if (current) renderChart();
       else renderHome();
-      toast(note ? "心得已記下。" : "已清除今天的心得。");
+      toast(note || amount ? "已記下。" : "已清除今天的紀錄。");
     } finally {
       button.removeAttribute("disabled");
     }

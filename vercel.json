@@ -15,6 +15,7 @@
     { "source": "/worlds/", "destination": "/worlds/index.html" },
     { "source": "/s/:token", "destination": "/api/mandala-server?__mandala_path=public/:token" },
     { "source": "/s/:token/card.jpg", "destination": "/api/mandala-server?__mandala_path=public/:token/card.jpg" },
+    { "source": "/s/:token/fire", "destination": "/api/mandala-server?__mandala_path=public/:token/fire" },
     { "source": "/api/:path*", "destination": "/api/mandala-server?__mandala_path=:path*" }
   ],
   "headers": [

@@ -626,7 +626,7 @@ function watchRaid() {
     raid.held ? "火光守住了，暗潮退回海上。" : `暗潮從${names(raid.breached)}那一面湧上岸。`,
     raid.held
       ? `${lead}守住了 ✓ 累積的火光擋下了這一夜。`
-      : `${lead}${names(raid.breached)}待修補：在那個支柱打一次卡，燈就會重新亮起。建築和累積都還在。`,
+      : `${lead}${names(raid.breached)}待修補：在那個支柱打 ${raid.challenge ? 2 : 1} 次卡，燈就會重新亮起。建築和累積都還在。`,
   ];
   $("#watchRaid").disabled = true;
   document.querySelector('#daylight [data-time="night"]')?.click();

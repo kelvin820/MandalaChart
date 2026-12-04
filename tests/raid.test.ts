@@ -65,3 +65,31 @@ test("週日 21:00 前看上週的戰報，之後看本週的", () => {
   assert.equal(latestRaid(c, new Date(2026, 10, 29, 21, 0))!.week, WEEK);
   assert.equal(latestRaid(c, new Date(2026, 10, 30, 8, 0))!.week, WEEK);
 });
+
+test("挑戰模式：從開啟那週起暗潮跟上平常節奏、從所有安靜的支柱進攻、修補要 2 次；之前的週不受影響", async () => {
+  const { setChallenge, repairNeed, heldStreak } = await import("../src/domain.ts");
+  let c: Chart = { ...fresh(), createdAt: "2026-10-01T00:00:00.000Z" };
+  for (const w of ["2026-10-26", "2026-11-02", "2026-11-09", "2026-11-16"])
+    for (let p = 0; p < 4; p++) c = setCheckin(c, `${p}:0`, w, true);
+  const gentle = nightRaid(c, WEEK)!;
+  const hard = setChallenge(c, true, "2026-11-24");
+  const raid = nightRaid(hard, WEEK)!;
+  assert.equal(raid.challenge, true);
+  assert.equal(nightRaid(hard, "2026-11-16")!.challenge, false, "earlier weeks keep their mode");
+  assert.ok(raid.attack >= gentle.attack);
+  assert.equal(raid.attack, 5, "at least five");
+  assert.equal(raid.breached.length, 8, "every quiet pillar is a front");
+  assert.equal(repairNeed(hard, "2026-12-01"), 2);
+  const once = setCheckin(hard, "4:0", "2026-11-30", true);
+  assert.ok(toRepair(once, "2026-12-01").includes(4), "one check-in is not enough in challenge mode");
+  assert.ok(!toRepair(setCheckin(once, "4:0", "2026-12-01", true), "2026-12-01").includes(4));
+  assert.equal(heldStreak(c, new Date(2026, 11, 1, 9)), 0);
+});
+
+test("夥伴火光每週最多 3 份算進防守", () => {
+  const c = { ...fresh(), gifts: ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"].map((date, i) => ({ date, by: "g" + i })) };
+  const raid = nightRaid(c, WEEK)!;
+  assert.equal(raid.gifts, 3);
+  assert.equal(raid.defense, 3);
+  assert.equal(raid.held, true, "three gifts hold a new island's tide");
+});

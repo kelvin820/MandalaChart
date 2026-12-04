@@ -119,6 +119,11 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 /** Check-ins kept per action: about three years of a daily habit. */
 export const MAX_CHECKINS = 1200;
 export const NOTE_MAX = 280;
+export const AMOUNT_MAX = 100_000;
+export const GIFT_NAME_MAX = 20;
+export const MAX_GIFTS = 120;
+/** Partner firelight that counts toward one week's defence. */
+export const GIFTS_PER_WEEK = 3;
 /** Notes kept per action; the oldest go first. */
 const MAX_NOTES = 200;
 const retiredSchema = z.object({
@@ -162,6 +167,17 @@ export const chartSchema = z.object({
   phase: z.number().int().min(1).max(3).optional(),
   // Days added to the phase schedule by "extend two weeks".
   phaseExtension: z.number().int().min(0).max(730).default(0),
+  // An amount per check-in, with its unit: 3 公里, 20 頁.
+  amounts: z
+    .record(z.string().regex(/^[0-7]:[0-7]$/), z.record(isoDate, z.tuple([z.number().min(0).max(AMOUNT_MAX), z.string().max(8)])))
+    .default({}),
+  // Challenge mode for the night watch, from the week of this date on.
+  challengeSince: isoDate.optional(),
+  // Firelight sent by partners through the share link. Only the server adds these.
+  gifts: z
+    .array(z.object({ date: isoDate, from: z.string().max(GIFT_NAME_MAX).optional(), by: z.string().max(16) }))
+    .max(MAX_GIFTS)
+    .default([]),
   status: wishStatusSchema.default("active"),
   statusAt: z.string().datetime().optional(),
   // Public share link. Only the server sets this; saves from the client keep the stored value.
@@ -377,6 +393,8 @@ export function clearBranch(c: Chart, i: number) {
     if (k.startsWith(i + ":")) delete c.checkins[k];
   for (const k of Object.keys(c.notes ?? {}))
     if (k.startsWith(i + ":")) delete c.notes[k];
+  for (const k of Object.keys(c.amounts ?? {}))
+    if (k.startsWith(i + ":")) delete c.amounts[k];
   c.stale = c.stale.filter((x) => x !== i);
 }
 export function applyCandidate(
@@ -853,6 +871,9 @@ export const checkinOpSchema = z.object({
   on: z.boolean(),
   // With on: true, sets (or, when empty, clears) the note for that day.
   note: z.string().max(NOTE_MAX).optional(),
+  // With on: true, sets the amount for that day; 0 clears it.
+  amount: z.number().min(0).max(AMOUNT_MAX).optional(),
+  unit: z.string().max(8).optional(),
 });
 export type CheckinOp = z.infer<typeof checkinOpSchema>;
 /** The ops that turn one action on or off for `today`, the same way the checkbox does. */
@@ -882,10 +903,12 @@ export function applyCheckins(chart: Chart, ops: CheckinOp[]) {
       skipped++;
       continue;
     }
-    const state = () => JSON.stringify([c.checkins[op.key] ?? null, c.doneActions[op.key] ?? null, c.notes?.[op.key]?.[op.date] ?? null]);
+    const state = () =>
+      JSON.stringify([c.checkins[op.key] ?? null, c.doneActions[op.key] ?? null, c.notes?.[op.key]?.[op.date] ?? null, c.amounts?.[op.key]?.[op.date] ?? null]);
     const before = state();
     c = isHabit(atom) ? setCheckin(c, op.key, op.date, op.on) : setDone(c, op.key, op.date, op.on);
     if (!op.on || op.note !== undefined) c = setNote(c, op.key, op.date, op.on ? (op.note ?? "") : "");
+    if (!op.on || op.amount !== undefined) c = setAmount(c, op.key, op.date, op.on ? (op.amount ?? 0) : 0, op.unit ?? "");
     if (state() !== before) applied++;
   }
   return { chart: c, applied, skipped };
@@ -1030,6 +1053,10 @@ const MIN_TIDE = 3;
 export type RaidFront = { pillar: number; title: string; fire: number; breached: boolean };
 export type NightRaid = {
   week: string;
+  /** Challenge mode: a stronger tide, more fronts, two check-ins to repair. */
+  challenge: boolean;
+  /** Partner firelight counted this week (at most GIFTS_PER_WEEK). */
+  gifts: number;
   /** Check-ins this week: the firelight. */
   fire: number;
   /** Finished actions; every four add one to the defence. */
@@ -1083,18 +1110,27 @@ export function nightRaid(c: Chart, week: string): NightRaid | null {
     past.push(pillars.reduce((s, p) => s + pillarFire(c, p, w, shiftDate(w, 6)), 0));
   }
   const usual = past.length ? past.reduce((s, n) => s + n, 0) / past.length : 0;
-  const attack = Math.max(MIN_TIDE, Math.min(Math.round(usual * 0.8), plannedWeek(c, end)));
-  const defense = fire + Math.floor(towers / 4);
+  const challenge = !!c.challengeSince && week >= weekStart(c.challengeSince);
+  const attack = challenge
+    ? Math.max(5, Math.min(35, Math.round(usual)))
+    : Math.max(MIN_TIDE, Math.min(Math.round(usual * 0.8), plannedWeek(c, end)));
+  const gifts = Math.min(GIFTS_PER_WEEK, (c.gifts ?? []).filter((g) => g.date >= week && g.date <= end).length);
+  const defense = fire + Math.floor(towers / 4) + gifts;
   const held = defense >= attack;
   let breached: number[] = [];
   if (!held) {
     const lastTouch = (p: number) =>
       [...pillarKeys(c, p).flatMap((k) => c.checkins[k] ?? [])].filter((d) => d <= end).sort().at(-1) ?? "";
     const quiet = pillars.filter((_, i) => fires[i] === 0).sort((a, b) => lastTouch(a).localeCompare(lastTouch(b)) || a - b);
-    breached = quiet.length ? quiet.slice(0, 3) : [pillars[fires.indexOf(Math.min(...fires))]];
+    const weakest = [...pillars].sort((a, b) => fires[pillars.indexOf(a)] - fires[pillars.indexOf(b)] || a - b);
+    breached = challenge
+      ? (quiet.length ? quiet : weakest.slice(0, 2))
+      : quiet.length ? quiet.slice(0, 3) : weakest.slice(0, 1);
   }
   return {
     week,
+    challenge,
+    gifts,
     fire,
     towers,
     defense,
@@ -1118,7 +1154,34 @@ export function latestRaid(c: Chart, now = new Date()) {
 export function toRepair(c: Chart, today: string) {
   const week = weekStart(today);
   const last = nightRaid(c, shiftDate(week, -7));
-  return (last?.breached ?? []).filter((p) => pillarFire(c, p, week, today) === 0);
+  const need = last?.challenge ? 2 : 1;
+  return (last?.breached ?? []).filter((p) => pillarFire(c, p, week, today) < need);
+}
+/** Check-ins a breached pillar needs in the following week to be repaired. */
+export function repairNeed(c: Chart, today: string) {
+  return nightRaid(c, shiftDate(weekStart(today), -7))?.challenge ? 2 : 1;
+}
+/** Raids held in a row, counting back from the latest one that has played. */
+export function heldStreak(c: Chart, now = new Date()) {
+  let raid = latestRaid(c, now);
+  let n = 0;
+  while (raid?.held && n < 520) {
+    n++;
+    raid = nightRaid(c, shiftDate(raid.week, -7));
+  }
+  return n;
+}
+/** Turns challenge mode on from this week, or off. Earlier weeks keep the mode they were played in. */
+export function setChallenge(chart: Chart, on: boolean, today: string): Chart {
+  const c = structuredClone(chart);
+  if (on) c.challengeSince = today;
+  else delete c.challengeSince;
+  return c;
+}
+/** Partner firelight this week, for the watch panel. */
+export function giftsThisWeek(c: Chart, today: string) {
+  const week = weekStart(today);
+  return (c.gifts ?? []).filter((g) => g.date >= week && g.date <= today);
 }
 /** A breached pillar's open actions, so the battle report can offer smaller ones. */
 export function pillarOpenReview(c: Chart, p: number, today: string): PillarReview {
@@ -1218,6 +1281,7 @@ export type WeeklyReport = {
   gained: number;
   pillars: { pillar: number; title: string; count: number }[];
   notes: { date: string; title: string; text: string }[];
+  amounts: { key: string; title: string; unit: string; total: number }[];
   next: string[];
 };
 function checkinsIn(c: Chart, from: string, to: string) {
@@ -1257,6 +1321,47 @@ export function weeklyReport(c: Chart, today: string): WeeklyReport | null {
           .map(([date, text]) => ({ date, title: titleOf(key), text })),
       )
       .sort((a, b) => a.date.localeCompare(b.date)),
+    amounts: amountTotals(c, week, end),
     next: todayActions(c, today, 3).map((i) => i.atom.title),
   };
+}
+
+// ── Phase 8d: amounts per check-in ─────────────────────────────────────
+
+/** Sets (or, with 0, removes) the amount of one check-in. */
+export function setAmount(chart: Chart, key: string, date: string, value: number, unit: string): Chart {
+  const amount = Math.round(Math.max(0, Math.min(AMOUNT_MAX, value)) * 100) / 100;
+  const label = unit.trim().slice(0, 8);
+  const existing = chart.amounts?.[key]?.[date];
+  if (amount === 0 ? !existing : existing?.[0] === amount && existing?.[1] === label) return chart;
+  const c = structuredClone(chart);
+  c.amounts ??= {};
+  const days = { ...(c.amounts[key] ?? {}) };
+  if (amount > 0) days[date] = [amount, label];
+  else delete days[date];
+  const kept = Object.keys(days).sort().slice(-MAX_CHECKINS);
+  if (kept.length) c.amounts[key] = Object.fromEntries(kept.map((d) => [d, days[d]]));
+  else delete c.amounts[key];
+  return c;
+}
+/** The unit last used for an action, to prefill the next entry. */
+export function lastUnit(c: Chart, key: string) {
+  const days = c.amounts?.[key];
+  if (!days) return "";
+  const last = Object.keys(days).sort().at(-1);
+  return last ? days[last][1] : "";
+}
+/** Amounts summed per action and unit between two dates. */
+export function amountTotals(c: Chart, from: string, to: string) {
+  const out: { key: string; title: string; unit: string; total: number }[] = [];
+  for (const [key, days] of Object.entries(c.amounts ?? {})) {
+    const [p, j] = key.split(":");
+    const title = c.expansions[p]?.[+j]?.title;
+    if (!title) continue;
+    const sums = new Map<string, number>();
+    for (const [date, [value, unit]] of Object.entries(days))
+      if (date >= from && date <= to) sums.set(unit, (sums.get(unit) ?? 0) + value);
+    for (const [unit, total] of sums) out.push({ key, title, unit, total: Math.round(total * 100) / 100 });
+  }
+  return out;
 }
