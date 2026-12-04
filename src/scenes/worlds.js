@@ -11,6 +11,11 @@ import {
   milestonesBetween,
   pillarNeglected,
   periodRhythm,
+  latestRaid,
+  nightRaid,
+  raidTonightPlayed,
+  toRepair,
+  weekStart,
   setActive,
 } from "../domain.ts";
 import { makePostcard } from "./postcard.js";
@@ -133,12 +138,30 @@ const seed = {
     neglected: i === 6,
   })),
 };
+/** The sample island's raid: a quiet week on the practice pillar lets the tide in there. */
+const sampleRaid = {
+  week: "",
+  fire: 9,
+  towers: 12,
+  defense: 12,
+  attack: 13,
+  needed: 1,
+  held: false,
+  breached: [6],
+  fronts: seed.pillars.map((p, i) => ({ pillar: i, title: p.name, fire: i === 6 ? 0 : 1 + (i % 3), breached: i === 6 })),
+};
 /** Building growth and neglect for every pillar, from the saved chart. */
 function growthOf(saved) {
-  const today = localDate();
+  const now = new Date();
+  const today = localDate(now);
+  // Breached by the latest raid and not checked in since: lights out until repaired.
+  const damaged = raidTonightPlayed(now)
+    ? (nightRaid(saved, weekStart(today))?.breached ?? []).filter((p) => !saved.expansions[p].some((_, j) => saved.checkins[p + ":" + j]?.includes(today)))
+    : toRepair(saved, today);
   return saved.subGoals.map((_, i) => ({
     growth: saved.expansions[i].map((a, j) => actionProgress(saved, i + ":" + j, a).ratio),
     neglected: pillarNeglected(saved, i, today),
+    damaged: damaged.includes(i),
   }));
 }
 async function chartRequest(url, options) {
@@ -574,6 +597,53 @@ $("#daylight").addEventListener("click", (event) => {
   stage?.setTime(button.dataset.time);
 });
 $("#islandOverview").onclick = () => stage?.focusIsland(-1);
+
+// ── 守夜: the weekly night raid, replayed on the island ──
+let captionTimer = 0;
+function caption(text, linger = 0) {
+  const box = $("#raidCaption");
+  clearTimeout(captionTimer);
+  box.textContent = text;
+  box.hidden = !text;
+  if (linger) captionTimer = setTimeout(() => (box.hidden = true), linger);
+}
+function raidToWatch() {
+  if (data === seed) return { raid: sampleRaid, rehearsal: false };
+  const played = latestRaid(chart);
+  if (played) return { raid: played, rehearsal: false };
+  // A wish younger than a week has no raid behind it yet: rehearse this week's.
+  return { raid: nightRaid(chart, weekStart(localDate())), rehearsal: true };
+}
+function watchRaid() {
+  const { raid, rehearsal } = raidToWatch();
+  if (!stage || !raid) return;
+  const names = (list) => list.map((i) => "「" + data.pillars[i].name + "」").join("、");
+  const lead = rehearsal ? "預演 · " : "";
+  const lines = [
+    `${lead}夜幕降臨。火光 ${raid.defense}，暗潮 ${raid.attack}。`,
+    "暗潮從海上湧來，這週越安靜的支柱，那一面越濃。",
+    `中央火炬與完成的建築射出火光（本週打卡 ${raid.fire} 次，防禦塔 ${raid.towers} 座）。`,
+    raid.held ? "火光守住了，暗潮退回海上。" : `暗潮從${names(raid.breached)}那一面湧上岸。`,
+    raid.held
+      ? `${lead}守住了 ✓ 累積的火光擋下了這一夜。`
+      : `${lead}${names(raid.breached)}待修補：在那個支柱打一次卡，燈就會重新亮起。建築和累積都還在。`,
+  ];
+  $("#watchRaid").disabled = true;
+  document.querySelector('#daylight [data-time="night"]')?.click();
+  setGoalList(false);
+  stage.playRaid(raid, (step) => {
+    if (step < 5) caption(lines[step]);
+    else {
+      caption(lines[4], 12_000);
+      $("#watchRaid").disabled = false;
+      // Back to the real state: a replay never changes what is repaired.
+      if (data !== seed) growthOf(chart).forEach((g, i) => Object.assign(data.pillars[i], g));
+      updateProgress();
+      stage.refreshProgress();
+    }
+  });
+}
+$("#watchRaid").onclick = watchRaid;
 // Battery saving: remembered per device; on by default for phones and Data Saver.
 const powerKey = "mandala-island-power-save";
 function defaultPowerSave() {
@@ -647,6 +717,7 @@ function startWorld() {
     });
     syncPowerSave();
     document.querySelector(`#daylight [data-time="${clockTime()}"]`)?.click();
+    if (route.get("raid") === "1") setTimeout(watchRaid, 1600);
   } catch (error) {
     console.warn("Mandala scene could not start", error);
   }

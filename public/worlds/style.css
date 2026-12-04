@@ -561,6 +561,30 @@ dialog::backdrop {
 .delivery-status:empty {
   display: none;
 }
+.raid-caption {
+  position: absolute;
+  top: 18%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, calc(100% - 32px));
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid #8a76d27a;
+  border-radius: 12px;
+  background: #120f24e6;
+  color: #e9e0ff;
+  font-size: 14px;
+  line-height: 1.55;
+  text-align: center;
+  pointer-events: none;
+  z-index: 3;
+}
+.raid-caption[hidden] {
+  display: none;
+}
+#watchRaid:disabled {
+  opacity: 0.55;
+}
 #islandWood {
   color: var(--amber);
   margin: 1px 0 6px;

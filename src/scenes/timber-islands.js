@@ -82,7 +82,7 @@ function building(parent, point) {
   const roof = mesh(site, cone, 0xb5523b, vec(0, 0, 0), [0.19, 0.2, 0.19], true);
   const glow = mesh(site, box, paint(0xffcb77, true), vec(0, 0, 0), [0.07, 0.08, 0.21]);
   return {
-    set(stage, neglected) {
+    set(stage, neglected, dark = false) {
       const height = [0, 0, 0.16, 0.36, 0.56][stage];
       footing.visible = stage >= 1;
       body.visible = height > 0;
@@ -92,7 +92,7 @@ function building(parent, point) {
       roof.visible = stage >= 4;
       roof.position.y = 0.07 + height + 0.1;
       roof.material = paint(neglected ? 0x6b6460 : 0xb5523b);
-      glow.visible = stage >= 4 && !neglected;
+      glow.visible = stage >= 4 && !neglected && !dark;
       glow.position.y = 0.07 + height * 0.6;
     },
   };
@@ -1376,6 +1376,150 @@ function landscape(root, mist) {
   };
 }
 
+/** Smooth 0→1 between two times. */
+function phase(t, from, to) {
+  const x = Math.min(1, Math.max(0, (t - from) / (to - from)));
+  return x * x * (3 - 2 * x);
+}
+const RAID_SECONDS = 26;
+/**
+ * The weekly night raid (守夜): a dark tide rolls in from the sea toward every
+ * pillar, thicker where the week was quiet. The hearth and finished buildings
+ * send sparks into it. Where the firelight holds, the tide falls back; where it
+ * breaks through, it settles on the island and the lights there go out until
+ * the next check-in. Nothing built is ever taken down.
+ */
+function nightTide(root, mist, centers) {
+  const fronts = centers.map((center, i) => {
+    const a = ((i + 0.5) * tau) / 8;
+    const edge = innerEdge + islandDepths[i];
+    const group = new T.Group();
+    root.add(group);
+    const puffs = Array.from({ length: 8 }, (_, k) => {
+      const dark = mist(0x140f2a, 0, 3.6 + (k % 3) * 1.1, 2 + (k % 2) * 0.7);
+      dark.material.blending = T.NormalBlending;
+      const rim = mist(0x8a6cff, 0, 4.4, 2.2);
+      group.add(dark, rim);
+      return { dark, rim, side: (k - 3.5) * 0.55, lift: 0.35 + (k % 3) * 0.22 };
+    });
+    const scar = mist(0x1b1730, 0, 3.4, 1.5);
+    scar.material.blending = T.NormalBlending;
+    scar.position.copy(center).setY(0.45);
+    root.add(scar);
+    return { a, edge, center, group, puffs, scar, strength: 0, breached: false, fire: 0 };
+  });
+  const sparks = Array.from({ length: 14 }, () => {
+    const s = mist(0xffc66e, 0, 0.6, 0.6);
+    root.add(s);
+    return { s, from: vec(0, 0, 0), to: vec(0, 0, 0), age: 1, life: 0.9 };
+  });
+  let t = -1;
+  // Raid time follows the wall clock, so slow phones see the same 26 seconds.
+  let started = null;
+  let offset = 0;
+  let previous = 0;
+  let plan = null;
+  let onStep = null;
+  let step = -1;
+  let nextSpark = 0;
+  const where = (front, r, lift = 0, side = 0) =>
+    polar(r, front.a + side / Math.max(r, 1), lift);
+  function tideRadius(front, t) {
+    const far = front.edge + 9;
+    const stop = front.breached ? front.edge * 0.55 : front.edge + 0.9 + (1 - front.strength) * 1.2;
+    const advance = phase(t, 3, 14);
+    const settle = phase(t, 14, 19);
+    if (front.breached) return far + (front.edge + 1 - far) * advance + (stop - front.edge - 1) * settle;
+    return far + (stop - far) * advance + (far - stop) * settle;
+  }
+  function place(front, t) {
+    const r = tideRadius(front, t);
+    const fade = front.breached ? 1 - 0.55 * phase(t, 19, RAID_SECONDS) : 1 - phase(t, 15, 20);
+    const shown = phase(t, 2, 5) * fade * (0.35 + 0.65 * front.strength);
+    front.puffs.forEach((p, k) => {
+      const sway = Math.sin(t * 0.9 + k * 1.7) * 0.12;
+      p.dark.position.copy(where(front, r + (k % 2) * 0.5, p.lift + sway * 0.4, p.side + sway));
+      p.rim.position.copy(p.dark.position).setY(p.dark.position.y + 0.12);
+      p.dark.material.opacity = 0.95 * shown;
+      p.rim.material.opacity = 0.32 * shown;
+    });
+  }
+  return {
+    get playing() {
+      return t >= 0;
+    },
+    /** Starts the raid; with reduced motion it jumps straight to the outcome. */
+    play(raid, callback, still) {
+      plan = raid;
+      onStep = callback;
+      step = -1;
+      fronts.forEach((f) => {
+        const front = raid.fronts.find((x) => x.pillar === fronts.indexOf(f));
+        f.breached = !!front?.breached;
+        f.fire = front?.fire ?? 0;
+        f.strength = !front ? 0 : f.breached ? 1 : 1 / (1 + f.fire);
+      });
+      t = 0;
+      offset = still ? RAID_SECONDS : 0;
+      started = null;
+      nextSpark = 0;
+    },
+    /** Lingering dark water on pillars that still wait for repair. */
+    scars(damaged) {
+      fronts.forEach((f, i) => {
+        f.scar.material.opacity = damaged[i] ? 0.55 : 0;
+      });
+    },
+    tick(time, fire) {
+      if (t < 0) return;
+      if (started === null) {
+        started = time;
+        previous = time;
+      }
+      const delta = Math.min(0.25, time - previous);
+      previous = time;
+      t = time - started + offset;
+      const steps = [0, 3, 8, 14, 19];
+      const now = steps.filter((s) => t >= s).length - 1;
+      if (now !== step) {
+        step = now;
+        onStep?.(step, plan);
+      }
+      fronts.forEach((f) => place(f, t));
+      if (t > 4 && t < 15 && t >= nextSpark) {
+        nextSpark = t + 0.35 + Math.random() * 0.3;
+        const targets = fronts.filter((f) => f.strength > 0);
+        const spark = sparks.find((s) => s.age >= 1);
+        if (targets.length && spark) {
+          const front = targets[Math.floor(Math.random() * targets.length)];
+          spark.from.copy(Math.random() < 0.5 ? vec(0, 1.5, 0) : where(front, front.edge * 0.62, 0.5, (Math.random() - 0.5) * 1.2));
+          spark.to.copy(where(front, tideRadius(front, t + 0.8), 0.5, (Math.random() - 0.5) * 1.5));
+          spark.age = 0;
+          fire.arrive(1, fronts.indexOf(front));
+        }
+      }
+      sparks.forEach((spark) => {
+        if (spark.age >= 1) {
+          spark.s.material.opacity = 0;
+          return;
+        }
+        spark.age = Math.min(1, spark.age + delta / spark.life);
+        spark.s.position.lerpVectors(spark.from, spark.to, spark.age);
+        spark.s.position.y += Math.sin(spark.age * Math.PI) * 0.9;
+        spark.s.material.opacity = 0.95 * (1 - spark.age * 0.6);
+      });
+      if (t >= RAID_SECONDS) {
+        t = -1;
+        fronts.forEach((f) => f.puffs.forEach((p) => {
+          p.dark.material.opacity = 0;
+          p.rim.material.opacity = 0;
+        }));
+        onStep?.(5, plan);
+      }
+    },
+  };
+}
+
 export function makeTimberIslands(pillars, mist, onDelivery) {
   const root = new T.Group();
   const scenery = landscape(root, mist);
@@ -1554,6 +1698,7 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
   });
 
   let selected = 0;
+  let tide = null;
   const growth = (p) => p.growth ?? p.checked.map(Number);
   const count = () => {
     let built = 0,
@@ -1565,11 +1710,12 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
     return 0.85 * built + 0.15 * active;
   };
   fire.reset(count());
+  tide = nightTide(root, mist, centers);
 
   function highlight(index) {
     selected = index;
     routes.forEach((route, i) => {
-      route.complete = growth(pillars[i]).every((r) => r >= 1) && !pillars[i].neglected;
+      route.complete = growth(pillars[i]).every((r) => r >= 1) && !pillars[i].neglected && !pillars[i].damaged;
       route.celebration.paper.color.setHex(route.complete ? 0xffce83 : 0x8c705e);
     });
     dots.forEach((group, i) =>
@@ -1583,11 +1729,12 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
       }),
     );
     builds.forEach((list, i) =>
-      list.forEach((b, j) => b.set(buildStage(growth(pillars[i])[j] ?? 0), !!pillars[i].neglected)),
+      list.forEach((b, j) => b.set(buildStage(growth(pillars[i])[j] ?? 0), !!pillars[i].neglected, !!pillars[i].damaged)),
     );
     weeds.forEach((group, i) => {
       group.visible = !!pillars[i].neglected;
     });
+    tide?.scars(pillars.map((p) => !!p.damaged));
   }
 
   function walk(route, from, to, progress, stride) {
@@ -1676,6 +1823,17 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
       fire.setTime(time);
     },
     highlight,
+    playRaid(raid, onStep, still) {
+      tide.play(raid, (step, plan) => {
+        // The outcome lands on the islands once the tide settles.
+        if (step >= 4)
+          plan.breached.forEach((p) => {
+            pillars[p].damaged = true;
+          });
+        if (step >= 4) highlight(selected);
+        onStep?.(step, plan);
+      }, still);
+    },
     refresh(change) {
       highlight(selected);
       fire.reset(count());
@@ -1700,6 +1858,7 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
           glow.visible = route.complete;
         });
       });
+      tide.tick(time, fire);
       fire.tick(time, delta, light, motion);
       lanterns.forEach((lamp) => {
         lamp.emissiveIntensity = light * 1.9;

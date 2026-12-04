@@ -3,7 +3,7 @@ import { z } from "zod";
 import { json } from "./api.ts";
 import { CloudStore } from "./cloud-store.ts";
 import { isPushEndpoint, pushKeys, sendPush, type PushKeys, type PushSubscription } from "./webpush.ts";
-import { isActiveWish, todayActions, type Chart } from "../src/domain.ts";
+import { RAID_HOUR, isActiveWish, nightRaid, todayActions, weekStart, type Chart } from "../src/domain.ts";
 
 /**
  * Daily reminders for members. One gentle notification a day at most, only
@@ -25,12 +25,26 @@ export function reminderFor(all: Chart[], today: string): Reminder | null {
   // Paused, achieved and archived wishes never send reminders.
   const charts = all.filter(isActiveWish);
   const dates = charts.flatMap((c) => Object.values(c.checkins).flat()).filter((d) => d <= today);
-  if (dates.includes(today)) return null;
   const recent = [...charts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const items = recent.flatMap((c) => todayActions(c, today, 3)).slice(0, 3);
-  if (!items.length) return null;
   const last = dates.sort().at(-1);
   const away = last ? daysBetween(last, today) : null;
+  // Sunday: the night raid is tonight. Say how much firelight is missing, even after a check-in.
+  if (new Date(today + "T00:00:00Z").getUTCDay() === 0 && (away === null || away < AWAY_DAYS)) {
+    const short = recent
+      .map((c) => ({ c, raid: nightRaid(c, weekStart(today)) }))
+      .find((x) => x.raid && x.raid.needed > 0);
+    if (short)
+      return {
+        title: `今晚 ${RAID_HOUR}:00 有夜襲`,
+        body:
+          `還差 ${short.raid!.needed} 次打卡補滿火光${charts.length > 1 ? `（${short.c.goal.slice(0, 24)}）` : ""}` +
+          (items.length ? "\n・" + items[0].atom.title : ""),
+        url: "/?app=today",
+      };
+  }
+  if (dates.includes(today)) return null;
+  if (!items.length) return null;
   if (away !== null && away >= AWAY_DAYS) {
     if (away >= STOP_DAYS || away % 7 !== 0) return null;
     return {

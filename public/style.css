@@ -2165,6 +2165,78 @@ dialog::backdrop {
   font-size: 12px;
   color: var(--dim);
 }
+.watch-panel {
+  border-color: color-mix(in srgb, #6f7fb8 45%, var(--border));
+  background: linear-gradient(160deg, color-mix(in srgb, #1d2340 22%, var(--surface)), var(--surface));
+}
+.watch-fire {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-raised);
+}
+.watch-fire div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.watch-fire small {
+  font-size: 11px;
+  color: var(--dim);
+}
+.watch-fire strong {
+  font-size: 15px;
+  color: var(--ink);
+}
+.watch-fire span {
+  font-size: 12px;
+  color: var(--amber);
+}
+.watch-track {
+  height: 6px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--border) 80%, transparent);
+  overflow: hidden;
+}
+.watch-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #b8642f, #ffcb77);
+}
+.watch-report {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+.watch-report p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+.watch-report b {
+  margin-right: 6px;
+  color: var(--ink);
+}
+.watch-report[data-held="false"] b {
+  color: #c9a2ff;
+}
+.watch-report button {
+  flex: none;
+}
+.watch-panel .review-list {
+  margin-top: 8px;
+}
+@media (max-width: 560px) {
+  .watch-report {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
 .reminder-row {
   display: flex;
   align-items: center;

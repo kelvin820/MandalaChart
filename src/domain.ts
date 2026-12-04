@@ -992,3 +992,113 @@ export function yearOfCheckins(dates: string[], today: string) {
   for (let d = start; d <= today; d = shiftDate(d, 1)) days.push({ date: d, count: counts.get(d) ?? 0 });
   return { start, days, active: counts.size };
 }
+
+// ── Phase 8b: the weekly night watch (守夜) ────────────────────────────
+
+/** Local hour on Sunday when the week's night raid plays. */
+export const RAID_HOUR = 21;
+/** The smallest tide: the same three days a week as the forgiving streak. */
+const MIN_TIDE = 3;
+export type RaidFront = { pillar: number; title: string; fire: number; breached: boolean };
+export type NightRaid = {
+  week: string;
+  /** Check-ins this week: the firelight. */
+  fire: number;
+  /** Finished actions; every four add one to the defence. */
+  towers: number;
+  defense: number;
+  /** Strength of the tide, adapted to the past four weeks. */
+  attack: number;
+  /** Check-ins still missing to hold. */
+  needed: number;
+  held: boolean;
+  fronts: RaidFront[];
+  breached: number[];
+};
+function pillarFire(c: Chart, p: number, from: string, to: string) {
+  const dates = [...pillarKeys(c, p).flatMap((k) => c.checkins[k] ?? []), ...c.retired.filter((r) => r.pillar === p).flatMap((r) => r.dates)];
+  return dates.filter((d) => d >= from && d <= to).length;
+}
+function expandedPillars(c: Chart) {
+  return c.subGoals.map((_, p) => p).filter((p) => (c.expansions[p]?.length ?? 0) > 0);
+}
+/** Check-ins a week of the current phase's habits asks for, gently: daily habits count five days. */
+function plannedWeek(c: Chart, today: string) {
+  const phase = currentPhase(c, today);
+  let n = 0;
+  for (const list of Object.values(c.expansions))
+    for (const a of list)
+      if ((a.phase ?? 1) === phase) n += a.frequency === "daily" ? 5 : a.frequency === "weekly" ? 1 : 0;
+  return n;
+}
+/**
+ * The night raid of the week starting on Monday `week`. The firelight is the
+ * week's check-ins; finished actions stand as towers. The tide follows the
+ * past four weeks at 80%, never below three and never above what the plan
+ * asks for, so a newcomer is not overrun. When it breaks through, it comes
+ * from the quietest pillars; losing only leaves something to repair, never
+ * takes accumulated progress away. Null before the wish existed.
+ */
+export function nightRaid(c: Chart, week: string): NightRaid | null {
+  const pillars = expandedPillars(c);
+  const end = shiftDate(week, 6);
+  const born = c.createdAt.slice(0, 10);
+  if (!pillars.length || born > end) return null;
+  const fires = pillars.map((p) => pillarFire(c, p, week, end));
+  const fire = fires.reduce((s, n) => s + n, 0);
+  let towers = 0;
+  for (const p of pillars) towers += c.expansions[p].filter((a, j) => isComplete(c, `${p}:${j}`, a)).length;
+  const past: number[] = [];
+  for (let k = 1; k <= 4; k++) {
+    const w = shiftDate(week, -7 * k);
+    if (shiftDate(w, 6) < born) break;
+    past.push(pillars.reduce((s, p) => s + pillarFire(c, p, w, shiftDate(w, 6)), 0));
+  }
+  const usual = past.length ? past.reduce((s, n) => s + n, 0) / past.length : 0;
+  const attack = Math.max(MIN_TIDE, Math.min(Math.round(usual * 0.8), plannedWeek(c, end)));
+  const defense = fire + Math.floor(towers / 4);
+  const held = defense >= attack;
+  let breached: number[] = [];
+  if (!held) {
+    const lastTouch = (p: number) =>
+      [...pillarKeys(c, p).flatMap((k) => c.checkins[k] ?? [])].filter((d) => d <= end).sort().at(-1) ?? "";
+    const quiet = pillars.filter((_, i) => fires[i] === 0).sort((a, b) => lastTouch(a).localeCompare(lastTouch(b)) || a - b);
+    breached = quiet.length ? quiet.slice(0, 3) : [pillars[fires.indexOf(Math.min(...fires))]];
+  }
+  return {
+    week,
+    fire,
+    towers,
+    defense,
+    attack,
+    needed: Math.max(0, attack - defense),
+    held,
+    fronts: pillars.map((p, i) => ({ pillar: p, title: c.subGoals[p].title, fire: fires[i], breached: breached.includes(p) })),
+    breached,
+  };
+}
+/** Whether this week's raid has already played: Sunday from RAID_HOUR on. */
+export function raidTonightPlayed(now = new Date()) {
+  return now.getDay() === 0 && now.getHours() >= RAID_HOUR;
+}
+/** The latest raid that has played, for the battle report and the island replay. */
+export function latestRaid(c: Chart, now = new Date()) {
+  const week = weekStart(localDate(now));
+  return raidTonightPlayed(now) ? nightRaid(c, week) : nightRaid(c, shiftDate(week, -7));
+}
+/** Pillars breached by last week's raid that have had no check-in since: they wait for repair. */
+export function toRepair(c: Chart, today: string) {
+  const week = weekStart(today);
+  const last = nightRaid(c, shiftDate(week, -7));
+  return (last?.breached ?? []).filter((p) => pillarFire(c, p, week, today) === 0);
+}
+/** A breached pillar's open actions, so the battle report can offer smaller ones. */
+export function pillarOpenReview(c: Chart, p: number, today: string): PillarReview {
+  const due = (c.expansions[p] ?? []).filter((a, j) => isDue(c, `${p}:${j}`, a, today));
+  const phase = due.length ? Math.min(...due.map((a) => a.phase ?? 1)) : 1;
+  return {
+    pillar: p,
+    title: c.subGoals[p]?.title ?? "",
+    open: due.filter((a) => (a.phase ?? 1) === phase).map((a) => a.title).slice(0, 3),
+  };
+}

@@ -36,6 +36,13 @@ import {
   milestonesBetween,
   weeklyStreak,
   yearOfCheckins,
+  weekStart,
+  nightRaid,
+  latestRaid,
+  raidTonightPlayed,
+  toRepair,
+  pillarOpenReview,
+  RAID_HOUR,
   setWishStatus,
   todayAcross,
   weeklyLoad,
@@ -648,6 +655,58 @@ function reminderRow() {
   }[reminder];
   return `<div class="reminder-row">${text}</div>`;
 }
+/**
+ * The weekly night watch: this week's firelight against the coming tide, the
+ * latest battle report, and breached pillars waiting for repair.
+ */
+function watchPanel(c: Chart) {
+  const now = new Date();
+  const today = localDate(now);
+  const week = nightRaid(c, weekStart(today));
+  if (!week) return "";
+  const played = raidTonightPlayed(now);
+  const last = latestRaid(c, now);
+  const pending = played ? week.breached : toRepair(c, today);
+  const p = progress(c);
+  const canWatch = p.expanded === 8 && !c.stale.length;
+  const fill = Math.min(100, Math.round((week.defense / week.attack) * 100));
+  const preview = played
+    ? ""
+    : `<div class="watch-fire" title="每次打卡添一分火光；每完成 4 項行動多一座防禦塔">
+      <div><small>${now.getDay() === 0 ? "今晚" : "週日"} ${RAID_HOUR}:00 夜襲</small><strong>火光 ${week.defense} / ${week.attack}</strong><span>${week.needed ? `還差 ${week.needed} 次打卡補滿火光` : "火光已足，這週守得住"}</span></div>
+      <div class="watch-track" role="progressbar" aria-label="本週火光" aria-valuemin="0" aria-valuemax="${week.attack}" aria-valuenow="${Math.min(week.defense, week.attack)}"><i style="width:${fill}%"></i></div>
+    </div>`;
+  const names = (list: number[]) => list.map((i) => `「${escape(c.subGoals[i].title)}」`).join("、");
+  const report = last
+    ? `<div class="watch-report" data-held="${last.held}">
+      <p><b>${played ? "今晚" : "上週"}的夜襲：${last.held ? "守住了" : "被突破"}</b>${
+        last.held
+          ? `火光 ${last.defense} 擋下了 ${last.attack} 的暗潮。`
+          : `暗潮從${names(last.breached)}那一面湧上岸。已完成的建築和累積都還在，只是燈熄了。`
+      }</p>
+      ${canWatch ? '<button type="button" data-action="watchRaid">觀看夜襲 ↗</button>' : ""}
+    </div>`
+    : "";
+  const repairs = pending.length
+    ? `<ul class="review-list" role="list">${pending
+        .map((i) => {
+          const r = pillarOpenReview(c, i, today);
+          return `<li class="review-item">
+        <div>
+          <small>支柱 0${i + 1} · 待修補 · 在這個支柱打一次卡就修好</small>
+          <strong>${escape(r.title)}</strong>
+          ${r.open.length ? `<span>還沒做：${escape(r.open.join("、"))}</span>` : ""}
+        </div>
+        <button type="button" data-action="reviewPillar" data-index="${i}">換成更小的行動 ↗</button>
+      </li>`;
+        })
+        .join("")}</ul>`
+    : "";
+  return `<section class="review-panel watch-panel" aria-labelledby="watchTitle">
+    <div class="today-heading"><h2 id="watchTitle">守夜</h2><span>白天打卡添火光，週日夜裡守島</span></div>
+    ${preview}${report}${repairs}
+  </section>`;
+}
 function reviewPanel(c: Chart) {
   const r = weeklyReview(c, localDate());
   if (!r.expandedPillars) return "";
@@ -802,7 +861,7 @@ function renderChart() {
       .join("") || "<span>尚未設定定位資訊，可隨時編輯目標補充。</span>"
   }</div></div><div class="chart-progress">${progressHeading(c, p)}<div class="progress-track" role="progressbar" aria-label="整體進度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.percent}"><i style="width:${p.percent}%"></i></div></div></div>
     ${c.stale.length ? '<div class="stale-warning">上層目標或支柱已修改，部分行動需要重新檢查。舊內容仍保留，確認適用或重新生成後即可更新。</div>' : ""}
-    ${selected === null && !wholeBoard ? (isActiveWish(c) ? todayPanel(c) + reviewPanel(c) : statusPanel(c)) : ""}
+    ${selected === null && !wholeBoard ? (isActiveWish(c) ? todayPanel(c) + watchPanel(c) + reviewPanel(c) : statusPanel(c)) : ""}
     <div class="chart-layout">
       <section>${selected !== null ? '<div id="branchArea"></div>' : wholeBoard ? renderWholeBoard(c) : overviewGrid(c, p.branches)}</section>
       <aside class="chart-aside">
@@ -1744,7 +1803,7 @@ function openExport() {
     ),
   );
 }
-function openWorlds() {
+function openWorlds(raid = false) {
   if (busy) {
     toast("正在儲存行動進度，請稍候再開啟 3D。");
     return;
@@ -1754,7 +1813,7 @@ function openWorlds() {
     toast("先完成八個支柱的拆解與檢查，再看立體成果。");
     return;
   }
-  location.assign("/worlds/?chart=" + encodeURIComponent(c.id) + (guest() ? "&trial=1" : ""));
+  location.assign("/worlds/?chart=" + encodeURIComponent(c.id) + (guest() ? "&trial=1" : "") + (raid ? "&raid=1" : ""));
 }
 function migrateImported(raw: any): Chart {
   const m = structuredClone(raw);
@@ -1932,8 +1991,11 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
   }
   if (action === "reviewPillar") {
     const index = Number(button.dataset.index);
-    const item = weeklyReview(current!, localDate()).stuck.find((p) => p.pillar === index);
-    if (!item) return;
+    const today = localDate();
+    const item =
+      weeklyReview(current!, today).stuck.find((p) => p.pillar === index) ??
+      pillarOpenReview(current!, index, today);
+    if (!item.open.length) return;
     selected = index;
     actionIndex = null;
     pillarDetailOpen = true;
@@ -2330,6 +2392,10 @@ async function act(action: string, button: HTMLElement, keyboard = false) {
   }
   if (action === "worlds") {
     openWorlds();
+    return;
+  }
+  if (action === "watchRaid") {
+    openWorlds(true);
     return;
   }
   if (action === "preparePdf") {

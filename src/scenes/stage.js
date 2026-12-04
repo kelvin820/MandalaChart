@@ -398,6 +398,13 @@ export function mountStage(
       auto = value;
       requestRender();
     },
+    /** Plays the weekly night raid; `onStep` hears 0–4 for each act and 5 when it ends. */
+    playRaid(raid, onStep) {
+      focus = { eye: new THREE.Vector3(...islandView.eye).multiplyScalar(1.12), target: new THREE.Vector3(0, islandView.target, 0) };
+      model.playRaid?.(raid, onStep, reducedMotion.matches);
+      if (reducedMotion.matches) model.tick?.(performance.now() / 1000, 0.02, night, false);
+      requestRender();
+    },
     select(index) {
       model.highlight?.(index);
       requestRender();

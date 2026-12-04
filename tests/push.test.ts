@@ -73,16 +73,16 @@ test("推播加密：瀏覽器能用自己的金鑰解開；VAPID 簽章可被�
 });
 
 test("提醒內容：今天已打卡就不打擾；一週沒來改成每週一次；五週後停止", () => {
-  const today = "2026-11-29";
+  const today = "2026-11-27"; // a Friday; Sundays talk about the night raid
   let c = demoChart();
   const reminder = reminderFor([c], today)!;
   assert.match(reminder.title, /今天的 \d 件事/);
   assert.equal(reminder.url, "/?app=today");
   assert.equal(reminderFor([setCheckin(c, "0:0", today, true)], today), null);
-  c = setCheckin(c, "0:0", "2026-11-28", true);
+  c = setCheckin(c, "0:0", "2026-11-26", true);
   assert.match(reminderFor([c], today)!.title, /今天的/);
   const away = (days: number) => {
-    const d = new Date(Date.UTC(2026, 10, 29 - days)).toISOString().slice(0, 10);
+    const d = new Date(Date.UTC(2026, 10, 27 - days)).toISOString().slice(0, 10);
     return reminderFor([setCheckin(demoChart(), "0:0", d, true)], today);
   };
   assert.match(away(7)!.title, /累積還在/);
@@ -91,6 +91,18 @@ test("提醒內容：今天已打卡就不打擾；一週沒來改成每週一�
   assert.equal(away(35), null);
   assert.equal(dateIn("Asia/Taipei", new Date("2026-11-29T17:00:00Z")), "2026-11-30");
   assert.equal(dateIn("Not/AZone", new Date("2026-11-29T01:00:00Z")), "2026-11-29");
+});
+
+test("週日提醒：今晚有夜襲，還差幾次打卡補滿火光；火光已足就照平常", () => {
+  const sunday = "2026-11-29";
+  const c = { ...demoChart(), createdAt: "2026-11-20T00:00:00.000Z" };
+  const raid = reminderFor([c], sunday)!;
+  assert.match(raid.title, /今晚 21:00 有夜襲/);
+  assert.match(raid.body, /還差 3 次打卡補滿火光/);
+  let lit = setCheckin(c, "0:0", "2026-11-24", true);
+  lit = setCheckin(lit, "1:0", "2026-11-26", true);
+  assert.equal(reminderFor([setCheckin(lit, "2:0", sunday, true)], sunday), null, "enough firelight and checked in today: quiet");
+  assert.match(reminderFor([setCheckin(lit, "2:0", sunday, false)], sunday)!.body, /還差 1 次/);
 });
 
 test("提醒訂閱與每日發送：只收已知推播服務，一天一則，失效的訂閱會移除", async (t) => {
