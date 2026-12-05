@@ -820,3 +820,31 @@ html:fullscreen body.world-immersive {
     max-width: min(280px, calc(100% - 30px));
   }
 }
+
+/* Check-in celebration: "+1" floats up from the building and fades. */
+.cheer {
+  position: absolute;
+  z-index: 3;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 15px;
+  white-space: nowrap;
+  color: #3b2208;
+  background: linear-gradient(145deg, #fff1c4, #f2b55a);
+  box-shadow: 0 0 0 2px #fff6dd88, 0 6px 22px #ffb54a99;
+  animation: cheer-rise 1.9s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+}
+@keyframes cheer-rise {
+  0% { opacity: 0; transform: translate(-50%, -20%) scale(0.5); }
+  14% { opacity: 1; transform: translate(-50%, -70%) scale(1.15); }
+  26% { transform: translate(-50%, -80%) scale(1); }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -260%) scale(0.95); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cheer { animation: cheer-fade 1.6s forwards; }
+  @keyframes cheer-fade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
+}

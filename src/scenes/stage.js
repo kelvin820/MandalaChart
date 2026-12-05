@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { gold, makeHero, sharedResources } from "./models.js";
 import { islandResources, makeTimberIslands } from "./timber-islands.js";
+import { makePost } from "./post.js";
 
 const islandView = { eye: [11.5, 12.5, 15.2], target: -0.38 };
 const heroView = { eye: [7.9, 7, 11.6], target: 1.08 };
@@ -26,7 +27,7 @@ function haloTexture() {
   return new THREE.CanvasTexture(canvas);
 }
 
-function atmosphere(scene) {
+function atmosphere(scene, map) {
   const geometry = new THREE.BufferGeometry();
   const points = [];
   for (let i = 0; i < 270; i++) {
@@ -46,9 +47,12 @@ function atmosphere(scene) {
     geometry,
     new THREE.PointsMaterial({
       color: 0xffdfac,
-      size: 0.031,
+      size: 0.11,
+      map,
       transparent: true,
       opacity: 0.58,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
     }),
   );
   scene.add(dust);
@@ -70,7 +74,7 @@ function disposeObjects(group) {
 
 export function mountStage(
   canvas,
-  { pillars, onPillar, onUnavailable, onDelivery, onLabels, onHover, lowPower = false } = {},
+  { pillars, onPillar, onUnavailable, onDelivery, onLabels, onHover, onCheer, onSound, lowPower = false } = {},
 ) {
   const hero = !pillars;
   const gl = canvas.getContext("webgl2", {
@@ -103,7 +107,8 @@ export function mountStage(
   const key = new THREE.DirectionalLight(0xffd5a0, 3.25);
   key.position.set(-6, 9, 4);
   key.castShadow = !saving;
-  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.mapSize.set(saving ? 1024 : 2048, saving ? 1024 : 2048);
+  key.shadow.radius = 3;
   Object.assign(key.shadow.camera, {
     left: -7,
     right: 7,
@@ -116,9 +121,9 @@ export function mountStage(
   const rim = new THREE.DirectionalLight(0x789cff, 2.8);
   rim.position.set(3, 5, -7);
   scene.add(rim);
-  const dust = atmosphere(scene);
-
   const halo = haloTexture();
+  const dust = atmosphere(scene, halo);
+
   function mist(color, opacity, width, height) {
     const material = new THREE.SpriteMaterial({
       color,
@@ -149,9 +154,23 @@ export function mountStage(
     controls.autoRotateSpeed = 0.62;
   }
 
+  // Bloom, ambient occlusion, tilt-shift and grading for the island; skipped in battery saving.
+  const post = hero ? null : makePost(renderer, scene, camera);
+  let shake = 0;
+  const cheerPoint = new THREE.Vector3();
+  const events = {
+    cheer(point, text) {
+      shake = Math.max(shake, 0.35);
+      const p = cheerPoint.copy(point).project(camera);
+      onCheer?.((p.x + 1) * 50, (1 - p.y) * 50, text);
+    },
+    sound(name, value) {
+      onSound?.(name, value);
+    },
+  };
   const model = hero
     ? makeHero(mist)
-    : makeTimberIslands(pillars, mist, onDelivery);
+    : makeTimberIslands(pillars, mist, onDelivery, events);
   scene.add(model.root);
   model.highlight?.(0);
   let auto = !reducedMotion.matches;
@@ -175,9 +194,10 @@ export function mountStage(
       rim.intensity = 0.52;
       scene.fog.color.setHex(fog);
       scene.fog.density = 0.025;
-      dust.material.opacity = timeOfDay === "night" ? 0.52 : 0.15;
+      dust.material.opacity = timeOfDay === "night" ? 0.62 : timeOfDay === "dusk" ? 0.32 : 0.12;
       night = lamps;
       model.setTime?.(timeOfDay);
+      post?.setTime(timeOfDay);
       key.position.set(...direction);
     }
   }
@@ -220,22 +240,34 @@ export function mountStage(
       object.position.y = height - (1 - rise) * 0.58;
     }
     if (hero && motion) model.root.rotation.y += delta * 0.14;
+    if (motion) {
+      // Fireflies: a slow swirl with a gentle rise and fall.
+      dust.rotation.y += delta * 0.025;
+      dust.position.y = Math.sin(elapsed * 0.35) * 0.18;
+    }
     model.tick?.(now / 1000, delta, night, motion);
     if (controls) {
       if (focus) {
-        const blend = motion ? 1 - Math.exp(-delta * 8) : 1;
+        const blend = motion ? 1 - Math.exp(-delta * (focus.speed ?? 8)) : 1;
         camera.position.lerp(focus.eye, blend);
         controls.target.lerp(focus.target, blend);
         if (
-          camera.position.distanceToSquared(focus.eye) < 0.0001 &&
+          camera.position.distanceToSquared(focus.eye) < 0.0004 &&
           controls.target.distanceToSquared(focus.target) < 0.0001
         )
           focus = undefined;
       }
       controls.autoRotate = auto && motion && !focus;
       controls.update(delta);
+      post?.setFocusDepth(camera.position.distanceTo(controls.target));
     }
-    renderer.render(scene, camera);
+    if (shake > 0 && motion) {
+      const offset = shakeOffset.set(Math.sin(now * 0.09), Math.cos(now * 0.11), Math.sin(now * 0.07)).multiplyScalar(shake * 0.07);
+      camera.position.add(offset);
+      draw();
+      camera.position.sub(offset);
+      shake = Math.max(0, shake - delta * 1.6);
+    } else draw();
     if (model.labelPoints && onLabels) {
       onLabels(
         model.labelPoints.map((points) =>
@@ -250,6 +282,11 @@ export function mountStage(
   }
 
   const projectedLabel = new THREE.Vector3();
+  const shakeOffset = new THREE.Vector3();
+  function draw() {
+    if (post && !saving) post.render();
+    else renderer.render(scene, camera);
+  }
   function resize() {
     const { clientWidth: width, clientHeight: height } = canvas;
     if (!width || !height) return;
@@ -257,6 +294,7 @@ export function mountStage(
     camera.zoom = Math.min(1, camera.aspect / (hero ? 0.96 : 1.1));
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
+    post?.setSize(width, height, pixelRatio());
     requestRender();
   }
 
@@ -348,6 +386,7 @@ export function mountStage(
     canvas.removeEventListener("webglcontextlost", lost);
     controls?.dispose();
     model?.dispose?.();
+    post?.dispose();
     disposeObjects(scene);
     halo.dispose();
     key.shadow.dispose();
@@ -357,12 +396,22 @@ export function mountStage(
 
   applyLighting();
   setView();
+  // Opening shot: swoop down from above the clouds to the overview.
+  if (controls && !reducedMotion.matches) {
+    focus = {
+      eye: camera.position.clone(),
+      target: controls.target.clone(),
+      speed: 1.35,
+    };
+    camera.position.set(-5, 26.5, 11);
+    controls.update();
+  }
   resize();
   return {
     dispose,
-    capture(draw) {
-      renderer.render(scene, camera);
+    capture(paint) {
       draw();
+      paint();
     },
     refreshProgress(change) {
       model.refresh?.(change);
@@ -390,6 +439,12 @@ export function mountStage(
     setLowPower(value) {
       saving = !!value;
       key.castShadow = !saving;
+      const size = saving ? 1024 : 2048;
+      if (key.shadow.mapSize.x !== size) {
+        key.shadow.mapSize.set(size, size);
+        key.shadow.map?.dispose();
+        key.shadow.map = null;
+      }
       renderer.setPixelRatio(pixelRatio());
       resize();
       requestRender();

@@ -1,4 +1,5 @@
 import { mountStage } from "./stage.js";
+import { makeSound } from "./sound.js";
 import { workshops, woods } from "./timber-islands.js";
 import {
   actionProgress,
@@ -595,7 +596,47 @@ $("#daylight").addEventListener("click", (event) => {
     );
   canvas.closest(".viewport").dataset.time = button.dataset.time;
   stage?.setTime(button.dataset.time);
+  sound.setTime(button.dataset.time);
 });
+// Sound: synthesized ambience and check-in effects, remembered per device, started on the first tap.
+const soundKey = "mandala-island-sound";
+const sound = makeSound();
+try {
+  if (localStorage.getItem(soundKey) === "0") sound.setEnabled(false);
+} catch {
+  // Storage blocked: sound stays on.
+}
+function syncSound() {
+  $("#soundToggle").setAttribute("aria-pressed", String(sound.enabled));
+  $("#soundToggle").textContent = sound.enabled ? "🔊 音效" : "🔇 音效";
+}
+syncSound();
+$("#soundToggle").onclick = () => {
+  sound.setEnabled(!sound.enabled);
+  sound.unlock();
+  try {
+    localStorage.setItem(soundKey, sound.enabled ? "1" : "0");
+  } catch {
+    // Not remembered, still applied.
+  }
+  syncSound();
+};
+const unlockSound = () => sound.unlock();
+document.addEventListener("pointerdown", unlockSound, { once: true, capture: true });
+document.addEventListener("keydown", unlockSound, { once: true, capture: true });
+/** A floating "+1" over the building that was just checked in. */
+function cheer(x, y, text) {
+  if (x < 0 || x > 100 || y < 0 || y > 100) return;
+  const note = document.createElement("div");
+  note.className = "cheer";
+  note.textContent = text;
+  note.style.left = x + "%";
+  note.style.top = y + "%";
+  note.setAttribute("aria-hidden", "true");
+  canvas.closest(".viewport").append(note);
+  note.addEventListener("animationend", () => note.remove());
+  setTimeout(() => note.remove(), 3000);
+}
 $("#islandOverview").onclick = () => stage?.focusIsland(-1);
 
 // ── 守夜: the weekly night raid, replayed on the island ──
@@ -699,8 +740,13 @@ function startWorld() {
   try {
     stage = mountStage(canvas, {
       pillars: data.pillars,
-      onPillar: (index) =>
-        index === 8 ? stage?.focusIsland(-1) : choose(index, true),
+      onPillar: (index) => {
+        sound.play("select");
+        if (index === 8) stage?.focusIsland(-1);
+        else choose(index, true);
+      },
+      onCheer: cheer,
+      onSound: (name) => sound.play(name),
       onLabels: (positions) => {
         labelPositions = positions;
         updateLabels();
@@ -727,7 +773,10 @@ function startWorld() {
   } else unavailable();
   syncRotation();
   window.addEventListener("pagehide", (event) => {
-    if (!event.persisted) stage?.dispose();
+    if (!event.persisted) {
+      stage?.dispose();
+      sound.dispose();
+    }
   });
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && chart) location.reload();

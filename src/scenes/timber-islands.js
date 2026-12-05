@@ -50,7 +50,28 @@ const sphere = new T.SphereGeometry(1, 10, 8);
 const cone = new T.ConeGeometry(1, 1, 7);
 const cylinder = new T.CylinderGeometry(1, 1, 1, 8);
 const palette = new Map();
-const resources = new Set([box, rock, sphere, cone, cylinder]);
+/** A softer, irregular mountain: a subdivided ball with fixed pseudo-random dents, flat shaded. */
+const ridge = (() => {
+  const geometry = new T.IcosahedronGeometry(1, 1);
+  const position = geometry.getAttribute("position");
+  const seen = new Map();
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i);
+    const y = position.getY(i);
+    const z = position.getZ(i);
+    const key = `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`;
+    if (!seen.has(key)) {
+      const n = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
+      seen.set(key, 0.84 + (n - Math.floor(n)) * 0.3);
+    }
+    const s = seen.get(key);
+    // Flatten the underside so mountains sit on the sea instead of floating.
+    position.setXYZ(i, x * s, Math.max(y * s, -0.25), z * s);
+  }
+  geometry.computeVertexNormals();
+  return geometry;
+})();
+const resources = new Set([box, rock, sphere, cone, cylinder, ridge]);
 function paint(color, lit = false) {
   const key = color + (lit ? ":lit" : "");
   if (!palette.has(key)) {
@@ -82,6 +103,7 @@ function building(parent, point) {
   const roof = mesh(site, cone, 0xb5523b, vec(0, 0, 0), [0.19, 0.2, 0.19], true);
   const glow = mesh(site, box, paint(0xffcb77, true), vec(0, 0, 0), [0.07, 0.08, 0.21]);
   return {
+    site,
     set(stage, neglected, dark = false) {
       const height = [0, 0, 0.16, 0.36, 0.56][stage];
       footing.visible = stage >= 1;
@@ -147,6 +169,8 @@ function log(parent, point, color, size = 1) {
   return piece;
 }
 
+/** Trees made while this is a list sway in the wind; set only while an island world is being built. */
+let swaying = null;
 function tree(parent, point, kind, scale, variation = 2) {
   const [baseLeaf, bark, form] = grove[kind];
   const leaf = new T.Color(baseLeaf)
@@ -155,6 +179,8 @@ function tree(parent, point, kind, scale, variation = 2) {
   const group = new T.Group();
   group.position.copy(point);
   group.scale.setScalar(scale);
+  group.userData.sway = point.x * 2.7 + point.z * 1.9;
+  swaying?.push(group);
   parent.add(group);
   mesh(group, cylinder, bark, vec(0, 0.37, 0), [0.085, 0.74, 0.085], true);
   if (form === "spire") {
@@ -1234,10 +1260,36 @@ function landscape(root, mist) {
     3,
   );
   waterGeometry.setAttribute("color", waterColors);
-  const water = new T.Mesh(
-    waterGeometry,
-    new T.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
-  );
+  const waterUniforms = {
+    uTime: { value: 0 },
+    uGlint: { value: new T.Color(0xffffff) },
+    uGlintStrength: { value: 0.3 },
+  };
+  const waterMaterial = new T.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+  // Moving sun glints and slow light bands on the sea, strongest near the islands.
+  waterMaterial.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, waterUniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vSea;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSea = position.xy;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec2 vSea;\nuniform float uTime;\nuniform vec3 uGlint;\nuniform float uGlintStrength;",
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        float seaR = length(vSea);
+        float near = 1.0 - smoothstep(7.0, 30.0, seaR);
+        float a = sin(vSea.x * 3.1 + uTime * 0.85 + sin(vSea.y * 2.2 + uTime * 0.5));
+        float b = sin(vSea.y * 3.7 - uTime * 0.7 + sin(vSea.x * 1.4 - uTime * 0.3));
+        float glint = smoothstep(0.9, 0.995, a * b) * near;
+        float band = 0.5 + 0.5 * sin(vSea.x * 0.42 + vSea.y * 0.35 + uTime * 0.25);
+        diffuseColor.rgb += uGlint * (glint * uGlintStrength + band * near * uGlintStrength * 0.12);`,
+      );
+  };
+  const water = new T.Mesh(waterGeometry, waterMaterial);
   water.rotation.x = -Math.PI / 2;
   water.position.y = -1.25;
   root.add(water);
@@ -1275,23 +1327,45 @@ function landscape(root, mist) {
   });
   const distant = new T.Group();
   root.add(distant);
+  // Each layer keeps its own colour so the time of day can fade it toward the horizon.
+  const landLayers = [
+    [0x5b8a5e, 0.16],
+    [0x4f7d5c, 0.16],
+    [0x6b9270, 0.3],
+    [0x87a08a, 0.38],
+    [0x7f9aa5, 0.6],
+  ].map(([base, haze]) => {
+    const material = new T.MeshStandardMaterial({ color: base, roughness: 0.95, flatShading: true });
+    return { material, base: new T.Color(base), haze };
+  });
   for (let i = 0; i < 18; i++) {
     const angle = (i * tau) / 18 + 0.18;
     const p = polar(14.4 + (i % 3) * 1.3, angle, -1.14);
     const radius = 3.4 + (i % 5) * 0.44;
-    mesh(distant, rock, i % 2 ? 0x657864 : 0x596f6b, p, [
+    mesh(distant, ridge, landLayers[i % 2].material, p, [
       radius,
       0.82,
       radius * 0.93,
     ]);
     const hill = p.clone().addScaledVector(polar(1, angle), radius * 0.37);
-    const height = 1.45 + ((i * 7) % 11) * 0.35;
-    hill.y += height * 0.25;
-    mesh(distant, rock, i % 3 ? 0x667d70 : 0x86928a, hill, [
+    const height = 1.1 + ((i * 7) % 11) * 0.24;
+    hill.y += height * 0.2;
+    const hillShape = mesh(distant, ridge, landLayers[i % 3 ? 2 : 3].material, hill, [
       radius * 0.76,
       height,
       radius * 0.66,
     ]);
+    hillShape.rotation.y = i * 1.3;
+    // A hazy second range behind, so the horizon reads in layers.
+    if (i % 2 === 0) {
+      const far = polar(22.5 + (i % 4) * 1.6, angle + 0.17, -1.2);
+      const farShape = mesh(distant, ridge, landLayers[4].material, far, [
+        4.6 + (i % 3) * 0.9,
+        2.3 + ((i * 5) % 7) * 0.55,
+        3.4,
+      ]);
+      farShape.rotation.y = angle;
+    }
     for (let j = 0; j < 7; j++) {
       const point = p
         .clone()
@@ -1325,15 +1399,75 @@ function landscape(root, mist) {
     }
     clouds.push({ cloud, anchor });
   }
+
+  // Stars on a far dome; they only show at night (and faintly at dawn).
+  const starPoints = [];
+  for (let i = 0; i < 420; i++) {
+    const n = Math.sin(i * 91.7) * 43758.5453;
+    const lift = 0.08 + (n - Math.floor(n)) * 0.9;
+    const angle = i * 2.39996;
+    const y = Math.pow(lift, 1.4) * 34 + 2;
+    const r = Math.sqrt(Math.max(1, 40 * 40 - y * y));
+    starPoints.push(Math.cos(angle) * r, y, Math.sin(angle) * r);
+  }
+  const starGeometry = new T.BufferGeometry();
+  starGeometry.setAttribute("position", new T.Float32BufferAttribute(starPoints, 3));
+  const starMaterial = new T.PointsMaterial({
+    color: 0xe8efff,
+    size: 1.7,
+    sizeAttenuation: false,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    fog: false,
+  });
+  const stars = new T.Points(starGeometry, starMaterial);
+  root.add(stars);
+
+  // Sun or moon: a soft halo with a brighter core, low behind the ranges at dawn and dusk.
+  const sky = new T.Group();
+  root.add(sky);
+  const sunHalo = mist(0xffffff, 0, 13, 13);
+  const sunCore = mist(0xffffff, 0, 2.4, 2.4);
+  sunHalo.material.fog = sunCore.material.fog = false;
+  sky.add(sunHalo, sunCore);
+
   const palette = {
     dawn: [0x74a6ab, 0x587396, 0xe0bac4, 0xc9e8f2, 0.60, 0.23],
     day: [0x63bbc2, 0x4084a1, 0xd1edda, 0xddf7ee, 0.57, 0.16],
     dusk: [0x836a8d, 0x434866, 0xf2aa91, 0xe5bdcb, 0.69, 0.22],
     night: [0x284760, 0x131c34, 0x8abacb, 0x9dcbea, 0.75, 0.24],
   };
+  // horizon haze, cloud colour, sun colour, sun height, halo/core opacity, stars, glint strength
+  const skies = {
+    dawn: [0xcdb3c0, 0xffe2d6, 0xffc69a, 3.2, 0.55, 0.15, 0.24],
+    day: [0xa9cfdf, 0xffffff, 0xfff1cf, 17, 0.3, 0, 0.26],
+    dusk: [0x9a7186, 0xf3b39f, 0xff9257, 2.6, 0.7, 0.08, 0.22],
+    night: [0x25365a, 0x5c6a8c, 0xd8e4ff, 13, 0.42, 0.85, 0.22],
+  };
   let waveOpacity = 0;
+  let starOpacity = 0;
   return {
     setTime(time) {
+      const [hazeHex, cloudHex, sunHex, sunHeight, sunOpacity, starsOn, glint] = skies[time];
+      const haze = new T.Color(hazeHex);
+      landLayers.forEach(({ material, base, haze: amount }) => {
+        material.color.copy(base).lerp(haze, amount + (time === "night" ? 0.1 : 0));
+        if (time === "night") material.color.multiplyScalar(0.72);
+      });
+      cloudMaterial.color.setHex(cloudHex);
+      cloudMaterial.emissive.setHex(cloudHex).multiplyScalar(time === "night" ? 0.08 : 0.22);
+      const sunDirection = polar(34, -2.32, sunHeight);
+      sunHalo.position.copy(sunDirection);
+      sunCore.position.copy(sunDirection);
+      sunHalo.material.color.setHex(sunHex);
+      sunCore.material.color.setHex(sunHex);
+      sunHalo.material.opacity = sunOpacity;
+      sunCore.material.opacity = Math.min(1, sunOpacity * 1.8);
+      starOpacity = starsOn;
+      starMaterial.opacity = starOpacity;
+      waterUniforms.uGlint.value.setHex(sunHex);
+      waterUniforms.uGlintStrength.value = glint;
       const [nearHex, distantHex, shimmerHex, mistHex, opacity, mistOpacity] = palette[time];
       const near = new T.Color(nearHex);
       const distant = new T.Color(distantHex);
@@ -1362,6 +1496,9 @@ function landscape(root, mist) {
       });
     },
     drift(time) {
+      waterUniforms.uTime.value = time % 1000;
+      starMaterial.opacity = starOpacity * (0.86 + 0.14 * Math.sin(time * 1.7));
+      stars.rotation.y = time * 0.004;
       waves.rotation.y = Math.sin(time * 0.13) * 0.07;
       waves.material.opacity = waveOpacity * (0.91 + 0.09 * Math.sin(time * 0.65));
       seaMist.forEach(({ bank, anchor }, i) => {
@@ -1520,8 +1657,110 @@ function nightTide(root, mist, centers) {
   };
 }
 
-export function makeTimberIslands(pillars, mist, onDelivery) {
+/**
+ * Check-in celebration: the building bounces, sparks burst out of it, and a
+ * glowing ember arcs over to the central fire, which flares with a shockwave.
+ */
+function celebrations(root, mist) {
+  const sparks = Array.from({ length: 36 }, () => {
+    const spark = mesh(root, rock, paint(0xffd27a, true), vec(0, 0, 0), [0.03, 0.03, 0.03]);
+    spark.visible = false;
+    return { spark, velocity: vec(0, 0, 0), life: 0 };
+  });
+  let nextSpark = 0;
+  const embers = [];
+  const ringGeometry = new T.RingGeometry(0.82, 1, 40);
+  const ringMaterial = new T.MeshBasicMaterial({
+    color: 0xffc46b,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: T.DoubleSide,
+    toneMapped: false,
+    blending: T.AdditiveBlending,
+  });
+  const ring = new T.Mesh(ringGeometry, ringMaterial);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.72;
+  ring.visible = false;
+  root.add(ring);
+  let ringAge = 1;
+  const pops = [];
+  const hearthPoint = vec(0, 1.05, 0);
+  return {
+    launch(site, color, onArrive) {
+      pops.push({ site, age: 0 });
+      const from = site.getWorldPosition(vec(0, 0, 0));
+      from.y += 0.35;
+      for (let k = 0; k < 14; k++) {
+        const item = sparks[nextSpark++ % sparks.length];
+        item.spark.material = paint(color, true);
+        item.spark.position.copy(from);
+        const a = k * 2.39996 + Math.random();
+        item.velocity.set(Math.cos(a) * (0.5 + Math.random() * 0.9), 1.6 + Math.random() * 1.4, Math.sin(a) * (0.5 + Math.random() * 0.9));
+        item.life = 0.7 + Math.random() * 0.45;
+        item.spark.visible = true;
+      }
+      const core = mesh(root, sphere, paint(0xfff1c8, true), from, [0.07, 0.07, 0.07]);
+      const glow = mist(color, 0.85, 1.5, 1.5);
+      glow.material.fog = false;
+      root.add(glow);
+      embers.push({ core, glow, from, age: -0.25, duration: 1.15, onArrive });
+    },
+    tick(delta) {
+      for (const item of sparks) {
+        if (!item.spark.visible) continue;
+        item.life -= delta;
+        item.velocity.y -= 4.2 * delta;
+        item.spark.position.addScaledVector(item.velocity, delta);
+        item.spark.scale.setScalar(Math.max(0, item.life) * 0.05);
+        if (item.life <= 0) item.spark.visible = false;
+      }
+      for (let k = pops.length - 1; k >= 0; k--) {
+        const pop = pops[k];
+        pop.age += delta;
+        const bounce = Math.exp(-5 * pop.age) * Math.sin(pop.age * 15);
+        pop.site.scale.set(1 - bounce * 0.25, 1 + bounce * 0.6, 1 - bounce * 0.25);
+        if (pop.age > 1.4) {
+          pop.site.scale.setScalar(1);
+          pops.splice(k, 1);
+        }
+      }
+      for (let k = embers.length - 1; k >= 0; k--) {
+        const ember = embers[k];
+        ember.age += delta;
+        const t = Math.min(1, Math.max(0, ember.age / ember.duration));
+        const ease = t * t * (3 - 2 * t);
+        const point = ember.from.clone().lerp(hearthPoint, ease);
+        point.y += Math.sin(Math.PI * ease) * 1.6;
+        ember.core.position.copy(point);
+        ember.glow.position.copy(point);
+        ember.glow.scale.setScalar(1.5 + Math.sin(ember.age * 20) * 0.15);
+        if (t >= 1) {
+          root.remove(ember.core, ember.glow);
+          ember.glow.material.dispose();
+          embers.splice(k, 1);
+          ringAge = 0;
+          ember.onArrive?.();
+        }
+      }
+      if (ringAge < 1) {
+        ringAge = Math.min(1, ringAge + delta * 1.3);
+        ring.visible = ringAge < 1;
+        ring.scale.setScalar(0.4 + ringAge * 2.6);
+        ringMaterial.opacity = (1 - ringAge) * 0.85;
+      }
+    },
+    dispose() {
+      ringGeometry.dispose();
+      ringMaterial.dispose();
+    },
+  };
+}
+
+export function makeTimberIslands(pillars, mist, onDelivery, events = {}) {
   const root = new T.Group();
+  swaying = [];
   const scenery = landscape(root, mist);
   const hub = new T.Group();
   root.add(hub);
@@ -1809,6 +2048,11 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
     }
   }
 
+  const trees = swaying;
+  swaying = null;
+  const cheers = celebrations(root, mist);
+  const fuelColors = [0xffb758, 0xffebbe, 0xff784c, 0xffca60, 0x8bc9ff, 0xff91aa, 0xffcb7e, 0xa4ddff];
+
   return {
     root,
     pieces: [],
@@ -1817,6 +2061,7 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
     labelPoints,
     dispose() {
       sleepMaterial.map.dispose();
+      cheers.dispose();
     },
     setTime(time) {
       scenery.setTime(time);
@@ -1838,6 +2083,18 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
       highlight(selected);
       fire.reset(count());
       if (!change) return;
+      if (change.done) {
+        const site = builds[change.pillar]?.[change.action]?.site;
+        if (site) {
+          const [, label, unit] = workshops[change.pillar];
+          events.sound?.("check");
+          events.cheer?.(site.getWorldPosition(vec(0, 0.5, 0)), `+1 ${unit}${label}`);
+          cheers.launch(site, fuelColors[change.pillar], () => {
+            fire.arrive(4, change.pillar);
+            events.sound?.("flare");
+          });
+        }
+      } else if (change.done === false) events.sound?.("uncheck");
       const worker = routes[change.pillar].workers[change.action];
       if (!worker) return;
       worker.checked = pillars[change.pillar].checked[change.action];
@@ -1846,7 +2103,15 @@ export function makeTimberIslands(pillars, mist, onDelivery) {
       rest(worker);
     },
     tick(time, delta, light, motion) {
-      if (motion) scenery.drift(time);
+      if (motion) {
+        scenery.drift(time);
+        for (const group of trees) {
+          const phase = group.userData.sway;
+          group.rotation.z = Math.sin(time * 1.25 + phase) * 0.035 + Math.sin(time * 2.9 + phase * 1.7) * 0.012;
+          group.rotation.x = Math.cos(time * 1.05 + phase * 0.8) * 0.025;
+        }
+      }
+      cheers.tick(motion ? delta : 10);
       routes.forEach((route, index) => {
         if (motion) route.machinery?.(time + index * 0.47);
         route.workers.forEach((worker) =>
