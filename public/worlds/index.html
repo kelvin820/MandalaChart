@@ -126,6 +126,17 @@
           </div>
           <div class="legend"><i></i> 金色標記代表已完成的行動</div>
           <button type="button" id="islandNameplate">島嶼名牌</button>
+          <div id="islandHud" role="status">
+            <div class="hud-level" aria-hidden="true"><small>Lv</small><b id="hudLevel">1</b></div>
+            <div class="hud-xp" aria-hidden="true">
+              <span id="hudRank">見習島主</span>
+              <div class="hud-bar"><i id="hudXp"></i></div>
+              <small id="hudXpText">0 / 8</small>
+            </div>
+            <div class="hud-stat" aria-hidden="true" title="已完工的建築"><em>🏠</em><b id="hudBuilt">0</b><small>/64</small></div>
+            <div class="hud-stat" aria-hidden="true" title="本期送進火炬的燃料"><em>🔥</em><b id="hudFuel">0</b></div>
+          </div>
+          <div id="levelUp" hidden aria-live="assertive"><small>島主升級</small><b>Lv 2</b><span>開拓者</span></div>
         </section>
         <aside id="goalList" aria-label="目標清單">
           <div class="aside-top">

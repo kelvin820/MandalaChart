@@ -3,6 +3,7 @@ import { makeSound } from "./sound.js";
 import { workshops, woods } from "./timber-islands.js";
 import {
   actionProgress,
+  buildStage,
   chartSchema,
   checkinOps,
   goalProgress,
@@ -374,6 +375,58 @@ function habitHint(pillar, action) {
   const { count, target, complete } = actionProgress(chart, pillar + ":" + action, atom);
   return `${habitLabels[habit]} · ${complete ? "已達成" : "累積"} ${count}/${target} 次`;
 }
+/**
+ * Island owner level: every building stage reached is a point (64 buildings × 4 stages).
+ * Going from level n to n + 1 takes 4n + 4 points, so early levels come quickly.
+ */
+const ranks = [[1, "見習島主"], [3, "開拓者"], [5, "營造師"], [7, "島嶼領主"], [9, "燈火守護者"], [11, "傳說燈主"]];
+function islandLevel(points) {
+  let level = 1;
+  let floor = 0;
+  while (points >= floor + 4 * level + 4) {
+    floor += 4 * level + 4;
+    level++;
+  }
+  const rank = ranks.filter(([from]) => level >= from).at(-1)[1];
+  return { level, rank, into: points - floor, need: 4 * level + 4 };
+}
+let shownLevel = 0;
+function updateHud(done) {
+  let points = 0;
+  let built = 0;
+  for (const pillar of data.pillars) {
+    const growth = pillar.growth ?? pillar.checked.map(Number);
+    for (const ratio of growth) {
+      const stage = buildStage(ratio ?? 0);
+      points += stage;
+      if (stage >= 4) built++;
+    }
+  }
+  const { level, rank, into, need } = islandLevel(points);
+  $("#hudLevel").textContent = level;
+  $("#hudRank").textContent = rank;
+  $("#hudXp").style.width = Math.round((into / need) * 100) + "%";
+  $("#hudXpText").textContent = `${into} / ${need}`;
+  $("#hudBuilt").textContent = built;
+  $("#hudFuel").textContent = done;
+  $("#islandHud").setAttribute("aria-label", `島主等級 ${level}（${rank}），已完工 ${built} / 64 棟，本期燃料 ${done}`);
+  if (shownLevel && level > shownLevel) levelUp(level, rank);
+  shownLevel = level;
+}
+function levelUp(level, rank) {
+  const banner = $("#levelUp");
+  banner.querySelector("b").textContent = "Lv " + level;
+  banner.querySelector("span").textContent = rank;
+  banner.hidden = false;
+  banner.classList.remove("show");
+  void banner.offsetWidth;
+  banner.classList.add("show");
+  sound.play("levelup");
+  clearTimeout(levelUp.timer);
+  levelUp.timer = setTimeout(() => {
+    banner.hidden = true;
+  }, 3200);
+}
 function updateProgress() {
   const counts = data.pillars.map((pillar, i) => {
     const count = pillar.checked.filter(Boolean).length;
@@ -387,6 +440,7 @@ function updateProgress() {
     return count;
   });
   const done = counts.reduce((total, count) => total + count, 0);
+  updateHud(done);
   const goal = chart ? goalProgress(chart) : null;
   if (goal) {
     const rhythm = periodRhythm(chart, localDate());
@@ -625,10 +679,10 @@ const unlockSound = () => sound.unlock();
 document.addEventListener("pointerdown", unlockSound, { once: true, capture: true });
 document.addEventListener("keydown", unlockSound, { once: true, capture: true });
 /** A floating "+1" over the building that was just checked in. */
-function cheer(x, y, text) {
+function cheer(x, y, text, variant = "") {
   if (x < 0 || x > 100 || y < 0 || y > 100) return;
   const note = document.createElement("div");
-  note.className = "cheer";
+  note.className = variant ? "cheer " + variant : "cheer";
   note.textContent = text;
   note.style.left = x + "%";
   note.style.top = y + "%";

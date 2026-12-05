@@ -167,6 +167,12 @@ export function mountStage(
     sound(name, value) {
       onSound?.(name, value);
     },
+    complete(point) {
+      shake = Math.max(shake, 0.7);
+      const p = cheerPoint.copy(point).project(camera);
+      onCheer?.((p.x + 1) * 50, (1 - p.y) * 50, "🏠 完工！", "big");
+      onSound?.("complete");
+    },
   };
   const model = hero
     ? makeHero(mist)

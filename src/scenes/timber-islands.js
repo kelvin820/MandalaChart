@@ -42,6 +42,8 @@ const uniforms = [
   0xce786d,
 ];
 const tau = Math.PI * 2;
+/** Roof tiles for finished buildings, one colour family per pillar. */
+const roofColors = [0xc4553d, 0x4672a8, 0x5d8c47, 0xbd6383, 0xd39a3c, 0x3f8f8a, 0x7d62ab, 0xc9684b];
 const vec = (x, y, z) => new T.Vector3(x, y, z);
 const polar = (r, a, y = 0) => vec(r * Math.cos(a), y, r * Math.sin(a));
 const box = new T.BoxGeometry();
@@ -89,33 +91,150 @@ function paint(color, lit = false) {
 }
 export const islandResources = resources;
 
+/** Scaffolding: four corner poles and two rings of rails, one mesh, 1 unit tall. */
+const scaffold = (() => {
+  const parts = [];
+  for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+    const pole = new T.BoxGeometry(0.014, 1, 0.014);
+    pole.translate(x * 0.13, 0.5, z * 0.13);
+    parts.push(pole);
+  }
+  for (const y of [0.42, 0.84]) {
+    for (const [x, z, w, d] of [[0, -0.13, 0.27, 0.012], [0, 0.13, 0.27, 0.012], [-0.13, 0, 0.012, 0.27], [0.13, 0, 0.012, 0.27]]) {
+      const rail = new T.BoxGeometry(w, 0.012, d);
+      rail.translate(x, y, z);
+      parts.push(rail);
+    }
+  }
+  const merged = new T.BufferGeometry();
+  const positions = [];
+  const normals = [];
+  for (const part of parts) {
+    const geometry = part.toNonIndexed();
+    positions.push(...geometry.getAttribute("position").array);
+    normals.push(...geometry.getAttribute("normal").array);
+    geometry.dispose();
+    part.dispose();
+  }
+  merged.setAttribute("position", new T.Float32BufferAttribute(positions, 3));
+  merged.setAttribute("normal", new T.Float32BufferAttribute(normals, 3));
+  return merged;
+})();
+const pyramid = new T.ConeGeometry(1, 1, 4);
+pyramid.rotateY(Math.PI / 4);
+resources.add(scaffold);
+resources.add(pyramid);
+
 /**
  * The building for one action. It grows with accumulated progress:
- * empty plot, foundation, frame, half built, finished with a roof and a lit window.
+ * stage 1 a staked plot with a lumber pile, 2 low walls in scaffolding,
+ * 3 tall walls with a bare roof frame, 4 finished: plastered walls, a roof in
+ * the pillar's colour, a lit window and a smoking chimney.
  * A neglected pillar turns grey but nothing is ever taken down.
  */
-function building(parent, point) {
+function building(parent, point, roofColor = 0xb5523b) {
   const site = new T.Group();
   site.position.copy(point);
   parent.add(site);
   const footing = mesh(site, box, 0x8c8172, vec(0, 0.05, 0), [0.26, 0.04, 0.26]);
+  const lumber = mesh(site, box, 0xa9784c, vec(0.16, 0.09, 0.1), [0.14, 0.045, 0.06]);
+  lumber.rotation.y = 0.5;
   const body = mesh(site, box, 0xc9a77a, vec(0, 0.1, 0), [0.2, 1, 0.2], true);
-  const roof = mesh(site, cone, 0xb5523b, vec(0, 0, 0), [0.19, 0.2, 0.19], true);
+  const frame = mesh(site, scaffold, 0x8a6a48, vec(0, 0.07, 0), [1, 1, 1]);
+  const roof = mesh(site, pyramid, roofColor, vec(0, 0, 0), [0.2, 0.18, 0.2], true);
+  const chimney = mesh(site, box, 0x6d6460, vec(0.05, 0, -0.05), [0.04, 0.11, 0.04], true);
+  const door = mesh(site, box, 0x4a3328, vec(0, 0.12, 0.101), [0.06, 0.1, 0.006]);
   const glow = mesh(site, box, paint(0xffcb77, true), vec(0, 0, 0), [0.07, 0.08, 0.21]);
-  return {
+  const smokeFrom = vec(0, 0, 0);
+  const build = {
     site,
+    stage: -1,
+    smoking: false,
+    /** World position of the chimney top, for the smoke. */
+    smokePoint() {
+      return chimney.getWorldPosition(smokeFrom).setY(smokeFrom.y + 0.06);
+    },
     set(stage, neglected, dark = false) {
-      const height = [0, 0, 0.16, 0.36, 0.56][stage];
+      const height = [0, 0, 0.16, 0.36, 0.5][stage];
+      const done = stage >= 4;
       footing.visible = stage >= 1;
+      lumber.visible = stage >= 1 && stage <= 3;
       body.visible = height > 0;
       body.scale.y = height || 1;
       body.position.y = 0.07 + height / 2;
-      body.material = paint(neglected ? 0x7c776f : [0, 0, 0x9a7a5a, 0xb8946a, 0xd9b98a][stage] || 0x9a7a5a);
-      roof.visible = stage >= 4;
-      roof.position.y = 0.07 + height + 0.1;
-      roof.material = paint(neglected ? 0x6b6460 : 0xb5523b);
-      glow.visible = stage >= 4 && !neglected && !dark;
-      glow.position.y = 0.07 + height * 0.6;
+      body.material = paint(neglected ? 0x7c776f : [0, 0, 0x9a7a5a, 0xb8946a, 0xeadbbd][stage] || 0x9a7a5a);
+      frame.visible = stage === 2 || stage === 3;
+      frame.scale.y = height + 0.1;
+      roof.visible = stage >= 3;
+      roof.position.y = 0.07 + height + 0.09;
+      roof.material = paint(neglected ? 0x6b6460 : done ? roofColor : 0x9a7a5a);
+      roof.scale.set(done ? 0.205 : 0.17, done ? 0.18 : 0.12, done ? 0.205 : 0.17);
+      chimney.visible = done;
+      chimney.position.y = 0.07 + height + 0.08;
+      door.visible = done;
+      door.position.y = 0.07 + 0.055;
+      glow.visible = done && !neglected && !dark;
+      glow.position.y = 0.07 + height * 0.62;
+      build.smoking = done && !neglected && !dark;
+      build.stage = stage;
+    },
+  };
+  return build;
+}
+
+/** Chimney smoke for every finished building, drawn as one set of soft points. */
+function chimneySmoke(root) {
+  const PUFFS = 4;
+  const MAX = 64 * PUFFS;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 64;
+  const context = canvas.getContext("2d");
+  const gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gradient.addColorStop(0, "rgba(255,255,255,0.9)");
+  gradient.addColorStop(0.5, "rgba(255,255,255,0.35)");
+  gradient.addColorStop(1, "rgba(255,255,255,0)");
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 64, 64);
+  const map = new T.CanvasTexture(canvas);
+  const positions = new Float32Array(MAX * 3);
+  const colors = new Float32Array(MAX * 4);
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute("position", new T.BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new T.BufferAttribute(colors, 4));
+  geometry.setDrawRange(0, 0);
+  const material = new T.PointsMaterial({
+    size: 0.16,
+    map,
+    vertexColors: true,
+    transparent: true,
+    depthWrite: false,
+  });
+  const points = new T.Points(geometry, material);
+  points.frustumCulled = false;
+  root.add(points);
+  const tint = new T.Color(0xe8e2d8);
+  return {
+    setTime(time) {
+      tint.setHex(time === "night" ? 0x8a93a8 : time === "dusk" ? 0xd9b9b0 : 0xe8e2d8);
+    },
+    tick(time, sources) {
+      let n = 0;
+      sources.forEach((source, k) => {
+        const from = source.smokePoint();
+        for (let p = 0; p < PUFFS && n < MAX; p++, n++) {
+          const age = (time * 0.32 + k * 0.137 + p / PUFFS) % 1;
+          positions[n * 3] = from.x + Math.sin(age * 3 + k) * 0.05 + age * 0.12;
+          positions[n * 3 + 1] = from.y + age * 0.55;
+          positions[n * 3 + 2] = from.z + Math.cos(age * 2.4 + k) * 0.04;
+          colors.set([tint.r, tint.g, tint.b, Math.sin(Math.PI * age) * 0.55], n * 4);
+        }
+      });
+      geometry.setDrawRange(0, n);
+      geometry.getAttribute("position").needsUpdate = true;
+      geometry.getAttribute("color").needsUpdate = true;
+    },
+    dispose() {
+      map.dispose();
     },
   };
 }
@@ -1707,6 +1826,24 @@ function celebrations(root, mist) {
       root.add(glow);
       embers.push({ core, glow, from, age: -0.25, duration: 1.15, onArrive });
     },
+    /** A wider, many-coloured burst for a finished building. */
+    confetti(site) {
+      const from = site.getWorldPosition(vec(0, 0, 0));
+      from.y += 0.5;
+      const colors = [0xffd27a, 0xff8f8f, 0x9fd8ff, 0xb9f0a0, 0xffffff, 0xd9a6ff];
+      for (let k = 0; k < sparks.length; k++) {
+        const item = sparks[nextSpark++ % sparks.length];
+        item.spark.material = paint(colors[k % colors.length], true);
+        item.spark.position.copy(from);
+        const a = k * 2.39996;
+        const speed = 0.8 + Math.random() * 1.2;
+        item.velocity.set(Math.cos(a) * speed, 2.4 + Math.random() * 1.8, Math.sin(a) * speed);
+        item.life = 1 + Math.random() * 0.6;
+        item.spark.visible = true;
+      }
+      ringAge = 0;
+      ring.position.set(from.x, from.y - 0.45, from.z);
+    },
     tick(delta) {
       for (const item of sparks) {
         if (!item.spark.visible) continue;
@@ -1741,6 +1878,7 @@ function celebrations(root, mist) {
           ember.glow.material.dispose();
           embers.splice(k, 1);
           ringAge = 0;
+          ring.position.set(0, 0.72, 0);
           ember.onArrive?.();
         }
       }
@@ -1932,11 +2070,12 @@ export function makeTimberIslands(pillars, mist, onDelivery, events = {}) {
         ),
       ),
     );
-    builds.push(pillar.checked.map((_, j) => building(land, polar(1.035, ((j + 0.5) * tau) / 8 + a, 0.088))));
+    builds.push(pillar.checked.map((_, j) => building(land, polar(1.035, ((j + 0.5) * tau) / 8 + a, 0.088), roofColors[i % roofColors.length])));
     weeds.push(overgrowth(land, i));
   });
 
   let selected = 0;
+  let smokers = [];
   let tide = null;
   const growth = (p) => p.growth ?? p.checked.map(Number);
   const count = () => {
@@ -1968,11 +2107,20 @@ export function makeTimberIslands(pillars, mist, onDelivery, events = {}) {
       }),
     );
     builds.forEach((list, i) =>
-      list.forEach((b, j) => b.set(buildStage(growth(pillars[i])[j] ?? 0), !!pillars[i].neglected, !!pillars[i].damaged)),
+      list.forEach((b, j) => {
+        const before = b.stage;
+        b.set(buildStage(growth(pillars[i])[j] ?? 0), !!pillars[i].neglected, !!pillars[i].damaged);
+        // Finishing a building is the bigger moment: confetti, a fanfare, and "完工".
+        if (before >= 0 && before < 4 && b.stage >= 4) {
+          cheers.confetti(b.site);
+          events.complete?.(b.site.getWorldPosition(vec(0, 0, 0)).add(vec(0, 1.05, 0)));
+        }
+      }),
     );
     weeds.forEach((group, i) => {
       group.visible = !!pillars[i].neglected;
     });
+    smokers = builds.flat().filter((b) => b.smoking);
     tide?.scars(pillars.map((p) => !!p.damaged));
   }
 
@@ -2051,6 +2199,7 @@ export function makeTimberIslands(pillars, mist, onDelivery, events = {}) {
   const trees = swaying;
   swaying = null;
   const cheers = celebrations(root, mist);
+  const smoke = chimneySmoke(root);
   const fuelColors = [0xffb758, 0xffebbe, 0xff784c, 0xffca60, 0x8bc9ff, 0xff91aa, 0xffcb7e, 0xa4ddff];
 
   return {
@@ -2062,10 +2211,12 @@ export function makeTimberIslands(pillars, mist, onDelivery, events = {}) {
     dispose() {
       sleepMaterial.map.dispose();
       cheers.dispose();
+      smoke.dispose();
     },
     setTime(time) {
       scenery.setTime(time);
       fire.setTime(time);
+      smoke.setTime(time);
     },
     highlight,
     playRaid(raid, onStep, still) {
@@ -2088,7 +2239,7 @@ export function makeTimberIslands(pillars, mist, onDelivery, events = {}) {
         if (site) {
           const [, label, unit] = workshops[change.pillar];
           events.sound?.("check");
-          events.cheer?.(site.getWorldPosition(vec(0, 0.5, 0)), `+1 ${unit}${label}`);
+          events.cheer?.(site.getWorldPosition(vec(0, 0, 0)).add(vec(0, 0.45, 0)), `+1 ${unit}${label}`);
           cheers.launch(site, fuelColors[change.pillar], () => {
             fire.arrive(4, change.pillar);
             events.sound?.("flare");
@@ -2112,6 +2263,7 @@ export function makeTimberIslands(pillars, mist, onDelivery, events = {}) {
         }
       }
       cheers.tick(motion ? delta : 10);
+      smoke.tick(motion ? time : 0.4, smokers);
       routes.forEach((route, index) => {
         if (motion) route.machinery?.(time + index * 0.47);
         route.workers.forEach((worker) =>

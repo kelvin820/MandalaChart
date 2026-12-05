@@ -848,3 +848,207 @@ html:fullscreen body.world-immersive {
   .cheer { animation: cheer-fade 1.6s forwards; }
   @keyframes cheer-fade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
 }
+
+/* ——— Game HUD: owner level, XP, finished buildings, fuel ——— */
+#islandHud {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px 6px 6px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #2a3350f2, #141b30f2);
+  border: 1px solid #e4bd8066;
+  box-shadow: 0 1px 0 #ffffff1f inset, 0 10px 26px #0008;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.hud-level {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff3cf, #e8b25a 55%, #a8692a);
+  border: 2px solid #fff0c8;
+  box-shadow: 0 0 14px #f5b75a88, 0 2px 0 #6b3f16;
+  color: #3b2208;
+}
+.hud-level small {
+  position: absolute;
+  top: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+.hud-level b {
+  margin-top: 8px;
+  font-size: 18px;
+  line-height: 1;
+}
+.hud-xp {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 3px;
+}
+.hud-xp span {
+  font-family: var(--display-font);
+  font-size: 13px;
+  color: #ffe4b0;
+}
+.hud-xp small {
+  justify-self: end;
+  font-size: 10px;
+  color: #c7cde0;
+}
+.hud-bar {
+  grid-column: 1 / -1;
+  width: 132px;
+  height: 8px;
+  border-radius: 99px;
+  background: #0b1020;
+  box-shadow: 0 1px 2px #000a inset;
+  overflow: hidden;
+}
+.hud-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #f6c46a, #ffe9a8);
+  box-shadow: 0 0 8px #ffd27a;
+  transition: width 0.9s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+.hud-stat {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  padding-left: 10px;
+  border-left: 1px solid #ffffff1f;
+  color: #fff5e7;
+}
+.hud-stat em {
+  font-style: normal;
+  font-size: 14px;
+}
+.hud-stat b {
+  font-size: 16px;
+}
+.hud-stat small {
+  font-size: 11px;
+  color: #aeb6cc;
+}
+#levelUp {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  top: 38%;
+  display: grid;
+  justify-items: center;
+  padding: 16px 40px 14px;
+  border-radius: 18px;
+  color: #3b2208;
+  background: linear-gradient(160deg, #fff4d2, #f0bb62 60%, #d9893a);
+  border: 2px solid #fff6dc;
+  box-shadow: 0 0 0 6px #f5b75a44, 0 0 60px #ffc86a, 0 18px 40px #0009;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+#levelUp small {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.3em;
+}
+#levelUp b {
+  font-family: var(--display-font);
+  font-size: 40px;
+  line-height: 1.1;
+}
+#levelUp span {
+  font-size: 15px;
+  font-weight: 700;
+}
+#levelUp.show {
+  animation: level-up 3.2s cubic-bezier(0.2, 0.9, 0.3, 1.2) forwards;
+}
+@keyframes level-up {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.3) rotate(-6deg); }
+  12% { opacity: 1; transform: translate(-50%, -50%) scale(1.12) rotate(1deg); }
+  20% { transform: translate(-50%, -50%) scale(1) rotate(0); }
+  82% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -64%) scale(0.96); }
+}
+.cheer.big {
+  font-size: 19px;
+  padding: 6px 16px;
+  background: linear-gradient(145deg, #fffbe9, #ffd36b 55%, #f09a3e);
+  animation-duration: 2.4s;
+  animation-delay: 0.35s;
+  animation-fill-mode: both;
+}
+
+/* ——— Game-style toolbar ——— */
+.island-tools button,
+.viewport-controls button,
+.scene-footer button,
+#islandNameplate {
+  border: 1px solid #8fa3cc55;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #2c3756f0, #172038f0);
+  box-shadow: 0 1px 0 #ffffff24 inset, 0 -2px 0 #0000004d inset, 0 3px 8px #0006;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+}
+.island-tools button:hover,
+.viewport-controls button:hover,
+.scene-footer button:hover,
+#islandNameplate:hover {
+  border-color: #e4bd80aa;
+  transform: translateY(-1px);
+}
+.island-tools button:active,
+.viewport-controls button:active,
+.scene-footer button:active,
+#islandNameplate:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 #ffffff14 inset, 0 1px 3px #0006;
+}
+#daylight {
+  border-radius: 16px;
+  background: linear-gradient(180deg, #232d49f0, #131a2ff0);
+  box-shadow: 0 1px 0 #ffffff1f inset, 0 3px 8px #0006;
+}
+#daylight button {
+  box-shadow: none;
+  background: transparent;
+}
+#daylight button[aria-pressed="true"] {
+  background: linear-gradient(180deg, #fff0c9, #e4bd80);
+  box-shadow: 0 1px 0 #fff inset, 0 2px 6px #f5b75a66;
+}
+@media (max-width: 700px) {
+  #islandHud {
+    bottom: 112px;
+    gap: 7px;
+    padding-right: 10px;
+  }
+  .hud-bar {
+    width: 84px;
+  }
+  .hud-level {
+    width: 36px;
+    height: 36px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #levelUp.show {
+    animation: level-fade 3.2s forwards;
+  }
+  @keyframes level-fade { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
+}

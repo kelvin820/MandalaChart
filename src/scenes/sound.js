@@ -178,6 +178,19 @@ export function makeSound() {
       tone(2093, at + 0.12, 0.8, 0.035, "sine");
       for (let i = 0; i < 6; i++) setTimeout(crackle, i * 45);
     },
+    /** A building is finished: a short bright fanfare. */
+    complete() {
+      const at = context.currentTime + 0.15;
+      [[523.25, 0], [659.25, 0.1], [783.99, 0.2], [1046.5, 0.32]].forEach(([f, t]) => tone(f, at + t, 0.35, 0.1, "square"));
+      [523.25, 659.25, 783.99, 1046.5].forEach((f) => tone(f, at + 0.5, 1.1, 0.05));
+    },
+    /** The island owner levels up: a rising run and a held chord. */
+    levelup() {
+      const at = context.currentTime;
+      pentatonic.forEach((f, i) => tone(f, at + i * 0.05, 0.3, 0.07));
+      [783.99, 987.77, 1174.66, 1567.98].forEach((f) => tone(f, at + 0.45, 1.6, 0.045, "sine"));
+      tone(196, at + 0.45, 1.4, 0.12, "triangle");
+    },
     uncheck() {
       const at = context.currentTime;
       tone(392, at, 0.18, 0.06);
